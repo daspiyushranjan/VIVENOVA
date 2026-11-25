@@ -1,0 +1,29 @@
+# Environments & Secrets
+.env
+*.env
+backend/.env
+.venv/
+backend/.venv/
+env/
+venv/
+
+# Dependencies
+node_modules/
+Frontend/node_modules/
+
+# Databases & Vector store
+*.db
+backend/data/*.db
+chroma_db/
+backend/chroma_db/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Vite / Build outputs
+dist/
+dist-ssr/
+*.local

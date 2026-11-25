@@ -1,0 +1,489 @@
+# DeskPilot API Contract (REST & WebSocket)
+
+> **Source of Truth**: Any modifications to backend endpoints or payloads must be updated in this document first. All frontend requests directly map to this specification.
+
+---
+
+## 1. Authentication & Roles
+
+Roles:
+- `admin`: Full administrative access (policies, automation settings, triage, inbox, orders).
+- `agent`: Support specialist (inbox, replies, approvals, takeover).
+- `customer`: Storefront access (view customer's own orders, tickets, and conversations).
+
+### 1.1 POST /api/auth/login [MVP]
+Authenticate an existing user with email and password.
+
+- **Request**:
+  ```json
+  {
+    "email": "priya.s@threadora.in",
+    "password": "admin123"
+  }
+  ```
+- **Response (200 OK)**:
+  ```json
+  {
+    "token": "eyJhbGciOi...",
+    "user": {
+      "id": "USR-ADMIN-1",
+      "name": "Priya S.",
+      "email": "priya.s@threadora.in",
+      "role": "admin",
+      "customerId": null
+    },
+    "state": { ...DeskState... }
+  }
+  ```
+- **Error (401 Unauthorized)**:
+  ```json
+  { "error": "Invalid email or password." }
+  ```
+
+### 1.2 POST /api/auth/register [MVP]
+Register a new customer account.
+
+- **Request**:
+  ```json
+  {
+    "name": "Arjun Sharma",
+    "email": "arjun.s@example.com",
+    "password": "customer123",
+    "address": "12 Indiranagar, Bengaluru"
+  }
+  ```
+- **Response (200 OK)**:
+  ```json
+  {
+    "token": "eyJhbGciOi...",
+    "user": {
+      "id": "USR-CUS-106",
+      "name": "Arjun Sharma",
+      "email": "arjun.s@example.com",
+      "role": "customer",
+      "customerId": "CUS-106"
+    },
+    "state": { ...DeskState... }
+  }
+  ```
+
+### 1.3 GET /api/auth/me [MVP]
+Get current authenticated user profile.
+- **Headers**: `Authorization: Bearer <token>`
+- **Response (200 OK)**:
+  ```json
+  {
+    "user": {
+      "id": "USR-ADMIN-1",
+      "name": "Priya S.",
+      "email": "priya.s@threadora.in",
+      "role": "admin",
+      "customerId": null
+    }
+  }
+  ```
+
+---
+
+## 2. Core State & Sync
+
+### 2.1 GET /api/state [MVP]
+Fetch the unified desk state scoped to the authenticated user's role.
+- **Headers**: `Authorization: Bearer <token>`
+- **Response (200 OK)**:
+  ```json
+  {
+    "user": { "id": "USR-ADMIN-1", "name": "Priya S.", "email": "priya.s@threadora.in", "role": "admin" },
+    "state": {
+      "products": [ ...Product... ],
+      "customers": [ ...CustomerProfile... ],
+      "orders": [ ...OrderRecord... ],
+      "tickets": [ ...Ticket... ],
+      "knowledgeBase": [ ...KnowledgeArticle... ],
+      "companyPolicies": [ ...CompanyPolicy... ],
+      "notifications": [ ...AdminNotification... ],
+      "policy": { ...AgentPolicyConfig... }
+    }
+  }
+  ```
+
+---
+
+## 3. Tickets & Agent Console
+
+### 3.1 GET /api/tickets [MVP]
+List tickets (admin/agent sees all; customer sees their own).
+- **Headers**: `Authorization: Bearer <token>`
+- **Query Params (Optional)**: `status`, `priority`, `assignedTo`
+- **Response (200 OK)**:
+  ```json
+  {
+    "tickets": [ ...Ticket... ]
+  }
+  ```
+
+### 3.2 POST /api/tickets [MVP]
+Customer creates a new support ticket / conversation.
+- **Headers**: `Authorization: Bearer <token>`
+- **Request**:
+  ```json
+  {
+    "subject": "Payment deducted, order pending confirmation",
+    "message": "Hi, I paid for my order yesterday but never got a confirmation.",
+    "orderId": "#VN-2841",
+    "topic": "Order status"
+  }
+  ```
+- **Response (200 OK)**:
+  ```json
+  {
+    "ticket": { ...Ticket... },
+    "state": { ...DeskState... },
+    "agentWarning": null
+  }
+  ```
+
+### 3.3 GET /api/tickets/{id} [MVP]
+Retrieve single ticket details with full message thread and agent trace.
+- **Headers**: `Authorization: Bearer <token>`
+- **Response (200 OK)**:
+  ```json
+  {
+    "ticket": { ...Ticket... }
+  }
+  ```
+
+### 3.4 POST /api/tickets/{id}/reply [MVP]
+Send a message on a ticket. Can be sent by a customer, agent, or AI.
+- **Headers**: `Authorization: Bearer <token>`
+- **Request**:
+  ```json
+  {
+    "body": "Could you please confirm the UPI reference number?"
+  }
+  ```
+- **Response (200 OK)**:
+  ```json
+  {
+    "ticket": { ...Ticket... },
+    "state": { ...DeskState... },
+    "agentWarning": null
+  }
+  ```
+
+### 3.5 PATCH /api/tickets/{id} [MVP]
+Update ticket properties (status, priority, topic, aiPausedForHuman, assignedTo).
+- **Headers**: `Authorization: Bearer <token>`
+- **Request**:
+  ```json
+  {
+    "status": "Resolved",
+    "priority": "P2",
+    "topic": "Billing & Refunds",
+    "aiPausedForHuman": false,
+    "assignedTo": "Priya S."
+  }
+  ```
+- **Response (200 OK)**:
+  ```json
+  {
+    "ticket": { ...Ticket... },
+    "state": { ...DeskState... }
+  }
+  ```
+
+### 3.6 POST /api/tickets/{id}/request-human [MVP]
+Customer requests human takeover when unsatisfied with automated answers.
+- **Headers**: `Authorization: Bearer <token>`
+- **Request**:
+  ```json
+  {
+    "reason": "Customer requested human specialist to verify refund status."
+  }
+  ```
+- **Response (200 OK)**:
+  ```json
+  {
+    "ticket": { ...Ticket... },
+    "state": { ...DeskState... }
+  }
+  ```
+
+### 3.7 POST /api/tickets/{id}/run-ai [MVP]
+Trigger AI reasoning on ticket (auto reply, draft suggestion, or force send).
+- **Headers**: `Authorization: Bearer <token>`
+- **Request**:
+  ```json
+  {
+    "mode": "auto"
+  }
+  ```
+- **Response (200 OK)**:
+  ```json
+  {
+    "ticket": { ...Ticket... },
+    "state": { ...DeskState... }
+  }
+  ```
+
+### 3.8 POST /api/tickets/{id}/approve-suggested [MVP]
+Agent approves AI-suggested draft with optional manual edits and sends to customer.
+- **Headers**: `Authorization: Bearer <token>`
+- **Request**:
+  ```json
+  {
+    "editedBody": "Hi Rohan, I confirmed your order is shipping today with tracking BD-8829104-IN."
+  }
+  ```
+- **Response (200 OK)**:
+  ```json
+  {
+    "ticket": { ...Ticket... },
+    "state": { ...DeskState... }
+  }
+  ```
+
+### 3.9 POST /api/tickets/{id}/approval [LATER / MVP Mock]
+Approve or decline high-value refund or action proposed by AI.
+- **Headers**: `Authorization: Bearer <token>`
+- **Request**:
+  ```json
+  {
+    "decision": "approve"
+  }
+  ```
+- **Response (200 OK)**:
+  ```json
+  {
+    "ticket": { ...Ticket... },
+    "state": { ...DeskState... }
+  }
+  ```
+
+### 3.10 POST /api/tickets/{id}/analyze-sentiment [MVP]
+Analyze sentiment score (0–100), sentimentLabel ('Critical' | 'Frustrated' | 'Neutral' | 'Satisfied'), and reason.
+- **Headers**: `Authorization: Bearer <token>`
+- **Response (200 OK)**:
+  ```json
+  {
+    "ticket": { ...Ticket... },
+    "state": { ...DeskState... }
+  }
+  ```
+
+### 3.11 POST /api/tickets/auto-triage [MVP]
+Auto-triage all open tickets: sets priority (P1/P2/P3), topic, sentiment, and SLA deadline.
+- **Headers**: `Authorization: Bearer <token>`
+- **Response (200 OK)**:
+  ```json
+  {
+    "processedCount": 3,
+    "state": { ...DeskState... }
+  }
+  ```
+
+---
+
+## 4. Knowledge Base & Policies
+
+### 4.1 POST /api/kb [MVP]
+Create manual knowledge base article.
+- **Request**:
+  ```json
+  {
+    "title": "UPI Payment Settlement Policy",
+    "category": "Payments & Refunds",
+    "summary": "Settlement timelines for UPI transactions",
+    "content": "UPI settlements take 24-48 hours depending on the acquiring bank."
+  }
+  ```
+- **Response (200 OK)**: `{ "state": { ...DeskState... } }`
+
+### 4.2 PUT /api/kb/{id} [MVP]
+Update knowledge base article.
+- **Response (200 OK)**: `{ "state": { ...DeskState... } }`
+
+### 4.3 DELETE /api/kb/{id} [MVP]
+Delete knowledge base article.
+- **Response (200 OK)**: `{ "state": { ...DeskState... } }`
+
+### 4.4 POST /api/kb/upload-pdf [MVP]
+Upload policy PDF (base64 encoded) for extraction, indexing, and vector storage.
+- **Request**:
+  ```json
+  {
+    "fileName": "Store_Return_Policy_2026.pdf",
+    "pdfBase64": "JVBERi0xLjQKJ...",
+    "title": "Store Return Policy",
+    "category": "Returns & Exchanges"
+  }
+  ```
+- **Response (200 OK)**:
+  ```json
+  {
+    "article": { ...KnowledgeArticle... },
+    "state": { ...DeskState... }
+  }
+  ```
+
+### 4.5 GET /api/kb/{id}/pdf [MVP]
+Download or stream raw stored PDF file.
+- **Response (200 OK)**: PDF binary stream `application/pdf`
+
+### 4.6 GET /api/kb/citations [LATER - Loop 2 RAG]
+Search grounded knowledge chunks with citation references (file name, page number, clause excerpt).
+- **Request**: `GET /api/kb/citations?query=size+exchange+window`
+- **Response (200 OK)**:
+  ```json
+  {
+    "citations": [
+      {
+        "articleId": "KB-03",
+        "title": "14-Day Size Exchange Policy",
+        "fileName": "return_policy.pdf",
+        "pageNumber": 2,
+        "snippet": "Delivered garments within 14 days qualify for a free size exchange."
+      }
+    ]
+  }
+  ```
+
+### 4.7 Company Policies Endpoints [MVP]
+- `POST /api/company-policies`: Add company policy.
+- `PUT /api/company-policies/{id}`: Edit company policy.
+- `DELETE /api/company-policies/{id}`: Delete company policy.
+
+---
+
+## 5. Orders & Store Operations
+
+### 5.1 POST /api/orders [MVP]
+Place a new demo order from storefront bag.
+- **Request**:
+  ```json
+  {
+    "items": [
+      { "productId": "PRD-101", "size": "M", "quantity": 1 }
+    ]
+  }
+  ```
+- **Response (200 OK)**:
+  ```json
+  {
+    "order": { ...OrderRecord... },
+    "state": { ...DeskState... }
+  }
+  ```
+
+---
+
+## 6. Admin Policy & Notifications
+
+### 6.1 PUT /api/policy [MVP]
+Update automation settings (brand voice, auto-deploy mode, refund limit).
+- **Request**:
+  ```json
+  {
+    "autoDeployEnabled": true,
+    "autoRefundLimitInr": 2500,
+    "thinkingLevel": "HIGH",
+    "brandVoice": "Empathetic, clear, concise, fluent in English and Hinglish",
+    "escalationRules": "Escalate on billing disputes or customer request"
+  }
+  ```
+- **Response (200 OK)**: `{ "state": { ...DeskState... } }`
+
+### 6.2 POST /api/notifications/{id}/read [MVP]
+Mark single urgent notification as read.
+- **Response (200 OK)**: `{ "state": { ...DeskState... } }`
+
+### 6.3 POST /api/notifications/read-all [MVP]
+Mark all notifications as read.
+- **Response (200 OK)**: `{ "state": { ...DeskState... } }`
+
+### 6.4 POST /api/reset-demo [MVP]
+Reset DB state to fresh demo seed.
+- **Response (200 OK)**: `{ "state": { ...DeskState... } }`
+
+---
+
+## 7. Realtime Channel (WebSocket / SSE)
+
+### 7.1 WebSocket Endpoint: `ws://localhost:8000/ws` [MVP]
+Client connects with auth token query param: `ws://localhost:8000/ws?token=<token>`.
+
+#### Realtime Event Types & Payloads:
+
+1. **`message.created`**: Broadcast when a new message is appended to a ticket.
+   ```json
+   {
+     "event": "message.created",
+     "data": {
+       "ticketId": "VN-3842",
+       "message": {
+         "id": "MSG-9921",
+         "role": "customer",
+         "authorName": "Rohan Mehta",
+         "body": "Can you check if my order was dispatched?",
+         "createdAt": "2026-11-25T00:10:00Z"
+       }
+     }
+   }
+   ```
+
+2. **`ticket.updated`**: Broadcast when ticket status, priority, SLA, or assignment changes.
+   ```json
+   {
+     "event": "ticket.updated",
+     "data": {
+       "ticketId": "VN-3842",
+       "status": "Human Requested",
+       "priority": "P1",
+       "priorityLabel": "Urgent",
+       "aiPausedForHuman": true,
+       "assignedTo": "Priya S."
+     }
+   }
+   ```
+
+3. **`ticket.ai_suggested`**: Broadcast when AI finishes drafting a suggested reply with confidence score.
+   ```json
+   {
+     "event": "ticket.ai_suggested",
+     "data": {
+       "ticketId": "VN-3842",
+       "aiSuggestedReply": "Hi Rohan, order #VN-2841 is scheduled to dispatch this afternoon.",
+       "aiSuggestedConfidence": 96,
+       "aiGroundedSources": 2
+     }
+   }
+   ```
+
+4. **`notification.urgent`**: Triggered when a critical sentiment (< 20) or human escalation occurs.
+   ```json
+   {
+     "event": "notification.urgent",
+     "data": {
+       "id": "NOTIF-101",
+       "ticketId": "VN-3840",
+       "customerName": "Meera Patel",
+       "severity": "critical",
+       "title": "Critical Escalation: Meera Patel",
+       "reason": "Customer requested human billing specialist",
+       "sentimentScore": 16,
+       "createdAt": "2026-11-25T00:11:00Z"
+     }
+   }
+   ```
+
+5. **`chat.stream_chunk` [LATER - Loop 3 Brain]**:
+   Streaming AI tokens to the live chat interface.
+   ```json
+   {
+     "event": "chat.stream_chunk",
+     "data": {
+       "ticketId": "VN-3842",
+       "delta": "Your order "
+     }
+   }
+   ```
