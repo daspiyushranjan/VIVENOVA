@@ -1,0 +1,177 @@
+[
+  {
+    "id": "TC-EN-01",
+    "question": "How long does standard shipping take for delivery to major metropolitan cities?",
+    "expected_doc": "Threadora_Shipping_and_Delivery_Policy.pdf",
+    "expected_answerable": true,
+    "key_facts": ["3–5 business days"]
+  },
+  {
+    "id": "TC-EN-02",
+    "question": "Can I cancel my order after it has already been dispatched?",
+    "expected_doc": "Threadora_Order_Cancellation_Policy.pdf",
+    "expected_answerable": true,
+    "key_facts": ["cannot be cancelled", "dispatched"]
+  },
+  {
+    "id": "TC-EN-03",
+    "question": "What is the warranty period provided for footwear?",
+    "expected_doc": "Threadora_Warranty_Policy.pdf",
+    "expected_answerable": true,
+    "key_facts": ["30 days"]
+  },
+  {
+    "id": "TC-EN-04",
+    "question": "What are the operational hours for the customer support team?",
+    "expected_doc": "Threadora_Customer_Support_Policy.pdf",
+    "expected_answerable": true,
+    "key_facts": ["9:00 AM", "8:00 PM"]
+  },
+  {
+    "id": "TC-EN-05",
+    "question": "How many business days does a refund take after order cancellation?",
+    "expected_doc": "Threadora_Order_Cancellation_Policy.pdf",
+    "expected_answerable": true,
+    "key_facts": ["5–7 business days"]
+  },
+  {
+    "id": "TC-EN-06",
+    "question": "What is the minimum cart order amount to qualify for free shipping?",
+    "expected_doc": "Threadora_Shipping_and_Delivery_Policy.pdf",
+    "expected_answerable": true,
+    "key_facts": ["999"]
+  },
+  {
+    "id": "TC-EN-07",
+    "question": "How can a customer request deletion of personal information under the privacy policy?",
+    "expected_doc": "Threadora_Privacy_Policy.pdf",
+    "expected_answerable": true,
+    "key_facts": ["privacy", "30 days"]
+  },
+  {
+    "id": "TC-EN-08",
+    "question": "What happens if a customer experiences a duplicate debit on their credit card?",
+    "expected_doc": "manual",
+    "expected_answerable": true,
+    "key_facts": ["auto-refund", "24-48 hours"]
+  },
+  {
+    "id": "TC-EN-09",
+    "question": "Is there any manufacturer warranty on regular apparel or shirts?",
+    "expected_doc": "Threadora_Warranty_Policy.pdf",
+    "expected_answerable": true,
+    "key_facts": ["no standard", "warranty"]
+  },
+  {
+    "id": "TC-EN-10",
+    "question": "What are the recommended washing and care instructions for cotton garments?",
+    "expected_doc": "Threadora_Product_Information_Document.pdf",
+    "expected_answerable": true,
+    "key_facts": ["wash", "cold"]
+  },
+  {
+    "id": "TC-EN-11",
+    "question": "What is the policy for size exchanges and what is the return window?",
+    "expected_doc": "manual",
+    "expected_answerable": true,
+    "key_facts": ["14", "exchange"]
+  },
+  {
+    "id": "TC-EN-12",
+    "question": "What is the expected email response time for customer support inquiries?",
+    "expected_doc": "Threadora_Customer_Support_Policy.pdf",
+    "expected_answerable": true,
+    "key_facts": ["24–48 hours"]
+  },
+  {
+    "id": "TC-EN-13",
+    "question": "What happens if a delivery attempt fails because the recipient was unavailable?",
+    "expected_doc": "Threadora_Shipping_and_Delivery_Policy.pdf",
+    "expected_answerable": true,
+    "key_facts": ["re-attempt", "delivery"]
+  },
+  {
+    "id": "TC-EN-14",
+    "question": "Can I purchase passenger flight tickets or hotel reservations on Threadora?",
+    "expected_doc": null,
+    "expected_answerable": false,
+    "key_facts": []
+  },
+  {
+    "id": "TC-EN-15",
+    "question": "Does Threadora accept Bitcoin or cryptocurrency payments at checkout?",
+    "expected_doc": null,
+    "expected_answerable": false,
+    "key_facts": []
+  },
+  {
+    "id": "TC-HI-01",
+    "question": "Order dispatch hone ke baad cancel ho sakta hai kya?",
+    "expected_doc": "Threadora_Order_Cancellation_Policy.pdf",
+    "expected_answerable": true,
+    "key_facts": ["dispatch", "cancel"]
+  },
+  {
+    "id": "TC-HI-02",
+    "question": "Metro cities me parcel deliver hone me kitne din lagenge?",
+    "expected_doc": "Threadora_Shipping_and_Delivery_Policy.pdf",
+    "expected_answerable": true,
+    "key_facts": ["3–5"]
+  },
+  {
+    "id": "TC-HI-03",
+    "question": "Shoes aur footwear par kitne din ki warranty milti hai?",
+    "expected_doc": "Threadora_Warranty_Policy.pdf",
+    "expected_answerable": true,
+    "key_facts": ["30"]
+  },
+  {
+    "id": "TC-HI-04",
+    "question": "Free delivery ke liye kam se kam kitne rupaye ka order karna padega?",
+    "expected_doc": "Threadora_Shipping_and_Delivery_Policy.pdf",
+    "expected_answerable": true,
+    "key_facts": ["999"]
+  },
+  {
+    "id": "TC-HI-05",
+    "question": "Customer support team se baat karne ka working time kya hai?",
+    "expected_doc": "Threadora_Customer_Support_Policy.pdf",
+    "expected_answerable": true,
+    "key_facts": ["9:00 AM", "8:00 PM"]
+  },
+  {
+    "id": "TC-HI-06",
+    "question": "Order cancel hone ke baad refund bank account me aane me kitna time lagta hai?",
+    "expected_doc": "Threadora_Order_Cancellation_Policy.pdf",
+    "expected_answerable": true,
+    "key_facts": ["5–7"]
+  },
+  {
+    "id": "TC-HI-07",
+    "question": "Mera do baar payment cut ho gaya card se, duplicate charge ka refund kab aayega?",
+    "expected_doc": "manual",
+    "expected_answerable": true,
+    "key_facts": ["24-48 hours", "refund"]
+  },
+  {
+    "id": "TC-HI-08",
+    "question": "Agar mujhe galat size mila hai toh size exchange kitne din me request kar sakte hain?",
+    "expected_doc": "manual",
+    "expected_answerable": true,
+    "key_facts": ["14"]
+  },
+  {
+    "id": "TC-HI-09",
+    "question": "Organic cotton shirts ko dhone aur wash karne ke kya rules hain?",
+    "expected_doc": "Threadora_Product_Information_Document.pdf",
+    "expected_answerable": true,
+    "key_facts": ["cold", "wash"]
+  },
+  {
+    "id": "TC-HI-10",
+    "question": "Threadora par butter chicken aur naan banane ki authentic recipe kya hai?",
+    "expected_doc": null,
+    "expected_answerable": false,
+    "key_facts": []
+  }
+]

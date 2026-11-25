@@ -9,6 +9,7 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 class Settings(BaseSettings):
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-2.5-flash"
+    GEMINI_EMBED_MODEL: str = "gemini-embedding-001"
     JWT_SECRET: str = "deskpilot-super-secret-jwt-key-2026"
     JWT_ALGORITHM: str = "HS256"
     JWT_EXPIRATION_HOURS: int = 48

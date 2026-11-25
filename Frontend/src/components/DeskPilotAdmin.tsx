@@ -1882,7 +1882,7 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
                                   )}
                                 </div>
                                 <div className="flex items-center gap-3 shrink-0 text-xs">
-                                  {a.sourceType === 'pdf' && a.pdfStoredFile && (
+                                  {a.sourceType === 'pdf' && (a.pdfStoredFile || a.pdfFileName) && (
                                     <button
                                       type="button"
                                       onClick={() =>
@@ -1891,7 +1891,7 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
                                       className="inline-flex items-center gap-1 text-[11px] text-zinc-300 hover:text-[#F5B74B] transition-colors"
                                     >
                                       <Download className="h-3.5 w-3.5" />
-                                      Download PDF
+                                      View PDF
                                     </button>
                                   )}
                                   <button

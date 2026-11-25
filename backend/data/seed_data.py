@@ -38,7 +38,7 @@ def seed():
         db.query(User).delete()
         db.query(Customer).delete()
         db.query(Product).delete()
-        db.query(KnowledgeArticle).delete()
+        db.query(KnowledgeArticle).filter(KnowledgeArticle.source_type == "manual").delete()
         db.query(CompanyPolicy).delete()
         db.query(AgentPolicyConfig).delete()
         db.commit()

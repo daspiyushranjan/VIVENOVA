@@ -1,13 +1,24 @@
+import time
+import logging
 from typing import List, Dict, Any, Optional, AsyncIterator
 from google import genai
 from google.genai import types
+from google.genai.errors import APIError, ServerError, ClientError
 from app.config import settings
 from app.services.llm.base import LLMProvider
 
+logger = logging.getLogger("deskpilot.gemini")
+
 class GeminiProvider(LLMProvider):
-    def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None):
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        model: Optional[str] = None,
+        embed_model: Optional[str] = None
+    ):
         self.api_key = api_key or settings.GEMINI_API_KEY
         self.model = model or settings.GEMINI_MODEL
+        self.embed_model = embed_model or settings.GEMINI_EMBED_MODEL
         if not self.api_key:
             self.client = None
         else:
@@ -16,6 +27,24 @@ class GeminiProvider(LLMProvider):
     def _ensure_client(self):
         if not self.client:
             raise ValueError("GEMINI_API_KEY is not configured.")
+
+    def _call_with_retry(self, fn, *args, max_retries: int = 5, initial_delay: float = 1.0, **kwargs):
+        delay = initial_delay
+        last_err = None
+        for attempt in range(max_retries):
+            try:
+                return fn(*args, **kwargs)
+            except (ServerError, ClientError, APIError, Exception) as e:
+                err_str = str(e).lower()
+                last_err = e
+                # Check for rate limit / 429 / resource exhausted / temporary 503
+                if any(k in err_str for k in ["429", "resource_exhausted", "quota", "503", "unavailable"]):
+                    logger.warning(f"Rate limited or unavailable on attempt {attempt+1}/{max_retries}. Backoff {delay}s: {e}")
+                    time.sleep(delay)
+                    delay *= 2.0
+                else:
+                    raise e
+        raise last_err
 
     def generate_chat(
         self,
@@ -32,7 +61,8 @@ class GeminiProvider(LLMProvider):
         if system_instruction:
             config.system_instruction = system_instruction
 
-        response = self.client.models.generate_content(
+        response = self._call_with_retry(
+            self.client.models.generate_content,
             model=self.model,
             contents=full_prompt,
             config=config
@@ -53,7 +83,8 @@ class GeminiProvider(LLMProvider):
         if system_instruction:
             config.system_instruction = system_instruction
 
-        response = self.client.models.generate_content(
+        response = self._call_with_retry(
+            self.client.models.generate_content,
             model=self.model,
             contents=prompt,
             config=config
@@ -62,13 +93,35 @@ class GeminiProvider(LLMProvider):
 
     def embed_text(self, text: str) -> List[float]:
         self._ensure_client()
-        response = self.client.models.embed_content(
-            model="text-embedding-004",
-            contents=text
-        )
-        if response.embedding:
-            return response.embedding.values
+        batch_res = self.embed_batch([text])
+        if batch_res:
+            return batch_res[0]
         return []
+
+    def embed_batch(self, texts: List[str]) -> List[List[float]]:
+        self._ensure_client()
+        if not texts:
+            return []
+
+        # Gemini supports batch embeddings. Process in sub-batches of up to 50 items.
+        batch_size = 50
+        all_embeddings = []
+
+        for i in range(0, len(texts), batch_size):
+            chunk = texts[i:i + batch_size]
+            response = self._call_with_retry(
+                self.client.models.embed_content,
+                model=self.embed_model,
+                contents=chunk
+            )
+            if response and response.embeddings:
+                for item in response.embeddings:
+                    all_embeddings.append(item.values)
+            else:
+                # Fallback if single embedding returned
+                all_embeddings.append([])
+
+        return all_embeddings
 
     async def stream_chat(
         self,

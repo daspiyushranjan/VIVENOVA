@@ -308,8 +308,10 @@ Delete knowledge base article.
 - **Response (200 OK)**: `{ "state": { ...DeskState... } }`
 
 ### 4.4 POST /api/kb/upload-pdf [MVP]
-Upload policy PDF (base64 encoded) for extraction, indexing, and vector storage.
-- **Request**:
+Upload policy PDF (supports multipart form-data or JSON with `pdfBase64`) for validation, extraction, chunking, and ChromaDB indexing.
+- **Validation**: File size <= 15MB, Magic bytes header `%PDF-`.
+- **Request (Multipart)**: `file` (binary PDF), optional `title`, `category`.
+- **Request (JSON)**:
   ```json
   {
     "fileName": "Store_Return_Policy_2026.pdf",
@@ -322,33 +324,55 @@ Upload policy PDF (base64 encoded) for extraction, indexing, and vector storage.
   ```json
   {
     "article": { ...KnowledgeArticle... },
+    "stats": {
+      "pages": 4,
+      "chunks": 8
+    },
     "state": { ...DeskState... }
   }
   ```
 
 ### 4.5 GET /api/kb/{id}/pdf [MVP]
-Download or stream raw stored PDF file.
+Download or stream actual stored PDF file from disk via FastAPI `FileResponse`. Returns 404 if not found or if the article is not a PDF.
 - **Response (200 OK)**: PDF binary stream `application/pdf`
 
-### 4.6 GET /api/kb/citations [LATER - Loop 2 RAG]
-Search grounded knowledge chunks with citation references (file name, page number, clause excerpt).
-- **Request**: `GET /api/kb/citations?query=size+exchange+window`
+### 4.6 GET /api/kb/citations [MVP - Loop 2 RAG]
+Semantic policy search across ChromaDB vector store with Hinglish-to-English normalization and citation references.
+- **Request**: `GET /api/kb/citations?query=size+exchange+window&k=4`
 - **Response (200 OK)**:
   ```json
   {
+    "query": "size exchange window",
+    "normalizedQuery": "14-day garment size exchange window policy",
+    "detectedLanguage": "english",
+    "answerable": true,
+    "confidence": 0.8421,
     "citations": [
       {
         "articleId": "KB-03",
-        "title": "14-Day Size Exchange Policy",
-        "fileName": "return_policy.pdf",
-        "pageNumber": 2,
-        "snippet": "Delivered garments within 14 days qualify for a free size exchange."
+        "title": "14-Day Size Exchange & Return Label Policy",
+        "fileName": "Threadora_Warranty_Policy.pdf",
+        "pageNumber": 1,
+        "section": "2. Warranty Coverage Period",
+        "snippet": "Delivered garments within 14 days qualify for a free size exchange.",
+        "score": 0.8421
       }
     ]
   }
   ```
 
-### 4.7 Company Policies Endpoints [MVP]
+### 4.7 POST /api/kb/reindex [MVP - Loop 2 RAG]
+Admin endpoint to re-run full ingestion across all policy PDFs in `data/policies/` and sync manual articles.
+- **Response (200 OK)**:
+  ```json
+  {
+    "message": "Reindexing complete",
+    "totalChunks": 62,
+    "state": { ...DeskState... }
+  }
+  ```
+
+### 4.8 Company Policies Endpoints [MVP]
 - `POST /api/company-policies`: Add company policy.
 - `PUT /api/company-policies/{id}`: Edit company policy.
 - `DELETE /api/company-policies/{id}`: Delete company policy.

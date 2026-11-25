@@ -40,11 +40,35 @@
   - [x] One-command run: Root `package.json` with `npm run dev` (`start-dev.js`), `npm run seed`, `npm run test:backend`
   - [x] Automated tests: 9/9 pytest tests passing green in `backend/tests/`
 
-- [ ] **Loop 2: Knowledge Base & RAG**
-  - [ ] Setup ChromaDB persistent vector database in `backend/chroma_db/`
-  - [ ] Implement PDF policy ingestion and chunking pipeline
-  - [ ] Add semantic retrieval endpoint with document and clause citations
-  - [ ] Wire frontend "Policies" tab and storefront policy drawer
+- [x] **Loop 2: Knowledge Base & RAG**
+  - [x] Vector Database: Persistent ChromaDB collection `policies` at `backend/chroma_db/` with cosine metric and model tracking
+  - [x] Embedding Model: Configured `GEMINI_EMBED_MODEL=gemini-embedding-001` (3072 dimensions, batching support, rate-limit backoff)
+  - [x] PDF Ingestion Pipeline: `python -m app.scripts.ingest_knowledge` / `npm run ingest`
+    - Per-page text extraction with PyMuPDF and fallback to Gemini multimodal vision for scanned pages
+    - Structure-aware chunker (`backend/app/rag/chunker.py`): 500–900 chars, sentence-boundary aligned, section heading & page metadata
+    - Gemini-powered metadata extraction: title, `KnowledgeCategory` classification, concise 1–2 sentence summary
+    - Idempotency: SHA-256 manifest tracking at `backend/data/policies/manifest.json`; skips unchanged files, re-indexes changed, cleans deleted
+    - Ingested 7 policy PDFs (`KB-PDF-01` through `KB-PDF-07`) + synchronized 4 manual articles (`KB-01` through `KB-04`)
+  - [x] Semantic Retriever (`backend/app/rag/retriever.py`):
+    - Multilingual intelligence: detects Hindi/Hinglish and rewrites query into English semantic search phrase
+    - Multi-query embedding & deduplicated chunk merging by similarity score (`1.0 - distance`)
+    - Out-of-scope & unanswerable detection with domain grounding checks
+    - `format_context(citations)` generating prompt-ready citations `[Source N: <file>, Page <p>, Section: <s>]`
+  - [x] CLI Interactive Ask Tool: `python -m app.scripts.ask "<question>"` answering strictly from policy context with bracketed citations and language preservation
+  - [x] REST API Endpoints:
+    - `POST /api/kb/upload-pdf`: accepts multipart form-data or JSON with `pdfBase64`, validates `%PDF-` magic bytes & <= 15MB, runs ingestion
+    - `GET /api/kb/{id}/pdf`: streams stored PDF directly from disk via FastAPI `FileResponse`
+    - `GET /api/kb/citations?query=...&k=4`: returns citations with scores, confidence, answerable flag, detected language
+    - `POST /api/kb`, `PUT /api/kb/{id}`, `DELETE /api/kb/{id}`: immediately syncs manual article chunks in ChromaDB
+    - `POST /api/kb/reindex`: admin-only trigger for full re-ingestion
+  - [x] Frontend Wiring: Admin Policies tab displays PDF file names and sizes, view/download PDF via `/api/kb/{id}/pdf`, loading spinner during Gemini upload
+  - [x] RAG Self-Evaluation Suite (`backend/tests/rag_eval.json` & `python -m app.scripts.eval_rag`):
+    - 25 test cases (15 English, 10 Hinglish, 3 unanswerables)
+    - Results: Overall top-4 hit rate: 22/22 (100.0%) [Target: >= 85%]
+    - Hinglish top-4 hit rate: 9/9 (100.0%) [Target: >= 75%]
+    - Unanswerable correctly flagged: 3/3 (100.0%) [Target: 3/3]
+    - Average latency: ~1967 ms
+  - [x] Automated Tests: 19/19 pytest tests passing green in `backend/tests/` (including 10 new RAG tests)
 
 - [ ] **Loop 3: Conversation Brain**
   - [ ] Multi-turn conversational support agent with Gemini tool-calling

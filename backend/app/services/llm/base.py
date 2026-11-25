@@ -27,6 +27,11 @@ class LLMProvider(ABC):
         pass
 
     @abstractmethod
+    def embed_batch(self, texts: List[str]) -> List[List[float]]:
+        """Generate embedding vectors for a batch of texts."""
+        pass
+
+    @abstractmethod
     async def stream_chat(
         self,
         messages: List[Dict[str, str]],

@@ -1,0 +1,44 @@
+{
+  "Threadora_Customer_Support_Policy.pdf": {
+    "sha256": "a53f2fa00c1526ecc39e60e0aef9be3401d6a6dec1deb63f6f3b79c4c17c12f1",
+    "article_id": "KB-PDF-01",
+    "chunks_count": 8,
+    "updated_at": "2026-11-25 13:44:45.546370+00:00"
+  },
+  "Threadora_Order_Cancellation_Policy.pdf": {
+    "sha256": "f1c6cc3396d7b840a4e7807fe2653bcca74de6ff7119522351338bdef1901b40",
+    "article_id": "KB-PDF-02",
+    "chunks_count": 8,
+    "updated_at": "2026-11-25 13:44:48.457261+00:00"
+  },
+  "Threadora_Privacy_Policy.pdf": {
+    "sha256": "fc2f020f6ee854b7869f2b99cc2b5551f10cf3a41806adf5cf0d6e350263d6ab",
+    "article_id": "KB-PDF-03",
+    "chunks_count": 8,
+    "updated_at": "2026-11-25 13:44:51.779653+00:00"
+  },
+  "Threadora_Product_Information_Document.pdf": {
+    "sha256": "d66c37a498bc0f6bd5c67746cace9d1f911fb6e15d6e7702bc677e8be56252ed",
+    "article_id": "KB-PDF-04",
+    "chunks_count": 9,
+    "updated_at": "2026-11-25 13:44:55.136502+00:00"
+  },
+  "Threadora_Shipping_and_Delivery_Policy.pdf": {
+    "sha256": "8faa14ea606236398a9f2a6913baebe51bb597371c47afae36526159fb10c8e5",
+    "article_id": "KB-PDF-05",
+    "chunks_count": 8,
+    "updated_at": "2026-11-25 13:44:59.119194+00:00"
+  },
+  "Threadora_Terms_and_Conditions.pdf": {
+    "sha256": "6fa7a4005578a76c534468bfba979fe0c45a17094653c4dd0d0bb5844a2a5c3a",
+    "article_id": "KB-PDF-06",
+    "chunks_count": 11,
+    "updated_at": "2026-11-25 13:45:04.036368+00:00"
+  },
+  "Threadora_Warranty_Policy.pdf": {
+    "sha256": "f99cd06b17a00ee86c12bbcc86c99eb06ff532a856b98aae3861072cd185438e",
+    "article_id": "KB-PDF-07",
+    "chunks_count": 7,
+    "updated_at": "2026-11-25 13:45:09.473414+00:00"
+  }
+}
