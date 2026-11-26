@@ -295,7 +295,7 @@ def seed():
         db_pol = AgentPolicyConfig(
             id=1,
             auto_deploy_enabled=pol.get("autoDeployEnabled", True),
-            auto_refund_limit_inr=pol.get("autoRefundLimitInr", 2500),
+            auto_refund_limit_inr=2500,
             thinking_level=pol.get("thinkingLevel", "HIGH"),
             brand_voice=pol.get("brandVoice", "Empathetic, clear, concise, fluent in English and Hinglish"),
             escalation_rules=pol.get("escalationRules", "Escalate on billing disputes or customer request")

@@ -500,7 +500,7 @@ Client connects with auth token query param: `ws://localhost:8000/ws?token=<toke
    }
    ```
 
-5. **`chat.stream_chunk` [LATER - Loop 3 Brain]**:
+5. **`chat.stream_chunk` [LATER]**:
    Streaming AI tokens to the live chat interface.
    ```json
    {

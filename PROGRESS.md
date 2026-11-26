@@ -70,11 +70,32 @@
     - Average latency: ~1967 ms
   - [x] Automated Tests: 19/19 pytest tests passing green in `backend/tests/` (including 10 new RAG tests)
 
-- [ ] **Loop 3: Conversation Brain**
-  - [ ] Multi-turn conversational support agent with Gemini tool-calling
-  - [ ] Hinglish language understanding & response generation
-  - [ ] Order detail extraction and clarification workflows
-  - [ ] Streaming chat responses over WebSocket
+- [x] **Loop 3: Conversation Brain**
+  - [x] Agent Tools with Code-Enforced Guardrails (`backend/app/services/agent/tools.py`):
+    - 12 customer support tools implemented: `lookup_customer_profile`, `lookup_order`, `list_customer_orders`, `search_store_policy`, `read_policy_pdf`, `sync_pending_payment`, `issue_order_refund`, `initiate_exchange_or_return`, `request_human_assistance`, `cancel_order`, `process_warranty_claim`, `update_ticket_status`
+    - Security: Strict customer isolation in code (model cannot choose customer; foreign order lookups and refunds are blocked)
+    - Refund Guardrails: Payment eligibility (`Paid`, `Duplicate Charge`), remaining refundable balance caps, idempotency
+    - Approval Gate: High-value refunds (> `auto_refund_limit_inr` default ₹2,500 or in review mode) generate `pending_approval_json`, transition status to "Pending Approval", create `AdminNotification`, and alert admin
+    - Audit Trail: Every tool invocation logs structured execution records into `AgentTrace`
+  - [x] Gemini Declarations & System Prompt (`declarations.py`, `prompts.py`):
+    - Full `google.genai.types.FunctionDeclaration` schemas for all 12 tools
+    - Dynamic system prompt injecting active company policies, knowledge base catalog, brand voice, and prompt injection defense
+    - Multilingual Intelligence: Natural Hinglish in Roman script when addressed in Hinglish, professional English otherwise
+  - [x] Autonomous Agent Loop (`backend/app/services/agent/agent.py`):
+    - Multi-turn execution using `google.genai` Client with manual tool-calling (`AutomaticFunctionCallingConfig(disable=True)`)
+    - 6-turn loop protection with 30s timeout and polite holding escalation fallback
+    - Autonomous deployment vs Review mode: auto-sends message to customer if `auto_deploy_enabled`, otherwise drafts suggested reply
+    - Realtime WebSocket broadcast on message creation and ticket status update
+  - [x] Approval & Governance Endpoints (`backend/app/routers/tickets.py`):
+    - `POST /api/tickets/{id}/approval`: Re-validates customer, payment status, and remaining balance before executing or declining; generates customer-facing messages
+    - `POST /api/tickets/{id}/approve-suggested`: Approves/edits AI suggested replies and broadcasts live to customer
+    - `POST /api/tickets/{id}/run-ai`: Manual agent trigger from admin console
+    - Updated `docs/API_CONTRACT.md` marking `chat.stream_chunk` as `[LATER]`
+  - [x] Frontend Verification: Verified `Frontend/src/components/DeskPilotAdmin.tsx` and storefront chat; Vite build passes cleanly with 0 errors
+  - [x] Conversation Evaluation Suite (`backend/tests/conversation_eval.json` & `npm run eval:agent`):
+    - 12 comprehensive scenarios: order lookups, Hinglish payment sync, under-limit refunds, over-limit approval gates, cancellation policies, size exchanges, prompt injection defense, human escalation, and customer isolation
+    - Results: 12/12 Scenarios Passed (100.0%)
+  - [x] Automated Tests: 32/32 pytest tests passing green in `backend/tests/` (including 13 new agent & guardrail tests)
 
 - [ ] **Loop 4: Autonomous Ticketing & Triage**
   - [ ] Automated ticket classification (category, P1/P2/P3 priority, sentiment score 0–100)

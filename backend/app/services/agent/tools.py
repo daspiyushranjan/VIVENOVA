@@ -1,0 +1,516 @@
+import os
+import re
+import json
+import uuid
+import time
+import random
+import logging
+from typing import Dict, Any, Optional, Tuple, List
+from dataclasses import dataclass
+from sqlalchemy.orm import Session
+
+from app.models.entities import (
+    Ticket, Customer, OrderRecord, KnowledgeArticle, CompanyPolicy,
+    AgentTrace, AdminNotification, AgentPolicyConfig, utc_now
+)
+from app.services.state_service import serialize_customer, serialize_order, serialize_ticket
+from app.services.realtime import manager
+from app.rag.retriever import retrieve_detailed
+
+logger = logging.getLogger("deskpilot.agent.tools")
+
+@dataclass
+class ToolContext:
+    db: Session
+    ticket_id: str
+    customer_id: str
+    customer: Optional[Customer]
+    ticket: Optional[Ticket]
+    policy_config: AgentPolicyConfig
+
+def _normalize_order_id(order_id: Optional[str]) -> str:
+    if not order_id:
+        return ""
+    clean = order_id.strip().upper()
+    if clean.startswith("VN-"):
+        return f"#{clean}"
+    if not clean.startswith("#"):
+        return f"#{clean}"
+    return clean
+
+def lookup_customer_profile(context: ToolContext, **kwargs) -> Tuple[Dict[str, Any], str, Optional[Dict[str, str]]]:
+    """Retrieve trusted customer profile and recent orders for the ticket's customer."""
+    customer = context.customer
+    if not customer:
+        customer = context.db.query(Customer).filter(Customer.id == context.customer_id).first()
+    if not customer:
+        return {"found": False, "message": "Customer profile not found."}, "completed", None
+
+    orders = context.db.query(OrderRecord).filter(OrderRecord.customer_id == customer.id).all()
+    serialized_customer = serialize_customer(customer)
+    serialized_orders = [serialize_order(o) for o in orders]
+
+    return {
+        "found": True,
+        "customer": serialized_customer,
+        "recentOrders": serialized_orders
+    }, "completed", {"toolName": "lookup_customer_profile", "label": f"Profile · {customer.name}"}
+
+def lookup_order(context: ToolContext, orderId: Optional[str] = None, **kwargs) -> Tuple[Dict[str, Any], str, Optional[Dict[str, str]]]:
+    """Look up an order by ID, enforcing that it belongs to the authenticated ticket customer."""
+    norm_id = _normalize_order_id(orderId or (context.ticket.order_id if context.ticket else None))
+
+    if norm_id:
+        order = context.db.query(OrderRecord).filter(OrderRecord.id == norm_id).first()
+        if not order:
+            return {"found": False, "message": f"Order {norm_id} not found."}, "completed", None
+
+        # Guardrail: Customer isolation
+        if order.customer_id != context.customer_id:
+            logger.warning(f"Security: customer {context.customer_id} attempted to lookup foreign order {norm_id}")
+            return {"found": False, "message": f"Order {norm_id} not found."}, "blocked", None
+
+        all_cust_orders = context.db.query(OrderRecord).filter(OrderRecord.customer_id == order.customer_id).all()
+        return {
+            "found": True,
+            "order": serialize_order(order),
+            "allCustomerOrders": [serialize_order(o) for o in all_cust_orders]
+        }, "completed", {"toolName": "lookup_order", "label": f"Order lookup · {order.id}"}
+
+    # If no specific order ID, return all orders for this customer
+    orders = context.db.query(OrderRecord).filter(OrderRecord.customer_id == context.customer_id).all()
+    return {
+        "found": len(orders) > 0,
+        "orders": [serialize_order(o) for o in orders]
+    }, "completed", {"toolName": "lookup_order", "label": f"Orders list · {len(orders)} orders"}
+
+def list_customer_orders(context: ToolContext, **kwargs) -> Tuple[Dict[str, Any], str, Optional[Dict[str, str]]]:
+    """List all orders belonging to the ticket's customer."""
+    orders = context.db.query(OrderRecord).filter(OrderRecord.customer_id == context.customer_id).all()
+    return {
+        "found": len(orders) > 0,
+        "orders": [serialize_order(o) for o in orders]
+    }, "completed", {"toolName": "list_customer_orders", "label": f"Orders list ({len(orders)})"}
+
+def search_store_policy(context: ToolContext, query: str, **kwargs) -> Tuple[Dict[str, Any], str, Optional[Dict[str, str]]]:
+    """Semantic policy search across knowledge base and active policies."""
+    res = retrieve_detailed(query, k=4)
+    citations = res.get("citations", [])
+    
+    formatted_citations = [
+        {
+            "articleId": c.article_id,
+            "title": c.title,
+            "fileName": c.file_name,
+            "pageNumber": c.page_number,
+            "section": c.section,
+            "snippet": c.snippet,
+            "score": c.score
+        }
+        for c in citations
+    ]
+
+    return {
+        "query": query,
+        "answerable": res.get("answerable", True),
+        "confidence": res.get("top_score", 0.0),
+        "citations": formatted_citations
+    }, "completed", {"toolName": "search_store_policy", "label": f"Policy search · {query[:25]}"}
+
+def read_policy_pdf(context: ToolContext, articleId: str, question: Optional[str] = None, **kwargs) -> Tuple[Dict[str, Any], str, Optional[Dict[str, str]]]:
+    """Inspect full extracted text or specific clause of an ingested PDF policy article."""
+    art_clean = articleId.strip().upper()
+    art = context.db.query(KnowledgeArticle).filter(KnowledgeArticle.id == art_clean).first()
+    if not art:
+        # Try matching by title or partial id
+        art = context.db.query(KnowledgeArticle).filter(KnowledgeArticle.title.ilike(f"%{articleId}%")).first()
+    if not art:
+        return {"found": False, "error": f"Policy article {articleId} not found."}, "failed", None
+
+    return {
+        "found": True,
+        "articleId": art.id,
+        "title": art.title,
+        "category": art.category,
+        "pdfFileName": art.pdf_file_name,
+        "answerFromPdf": art.content[:2000]
+    }, "completed", {"toolName": "read_policy_pdf", "label": f"PDF read · {art.pdf_file_name or art.id}"}
+
+def sync_pending_payment(context: ToolContext, orderId: str, **kwargs) -> Tuple[Dict[str, Any], str, Optional[Dict[str, str]]]:
+    """Resolve gateway payment sync delay for an order stuck in pending sync."""
+    norm_id = _normalize_order_id(orderId)
+    order = context.db.query(OrderRecord).filter(OrderRecord.id == norm_id).first()
+    if not order:
+        return {"executed": False, "error": f"Order {norm_id} not found."}, "failed", None
+
+    if order.customer_id != context.customer_id:
+        return {"executed": False, "error": "Order does not belong to customer."}, "blocked", None
+
+    order.payment_status = "Paid"
+    if order.order_status in ["Payment Pending", "Confirmed"]:
+        order.order_status = "Confirmed"
+
+    context.db.commit()
+    context.db.refresh(order)
+
+    return {
+        "executed": True,
+        "orderId": order.id,
+        "paymentStatus": order.payment_status,
+        "orderStatus": order.order_status
+    }, "completed", {"toolName": "sync_pending_payment", "label": f"Payment synced · {order.id}"}
+
+def issue_order_refund(context: ToolContext, orderId: str, amountInr: float, reason: str, **kwargs) -> Tuple[Dict[str, Any], str, Optional[Dict[str, str]]]:
+    """
+    Issue an order refund in INR with strict code-enforced guardrails:
+    1. Belongs to customer.
+    2. Eligible status and amount <= remaining.
+    3. Auto-refund limit check & auto_deploy check.
+    4. Pending approval gate when over limit or in review mode.
+    5. Idempotent check.
+    """
+    norm_id = _normalize_order_id(orderId)
+    order = context.db.query(OrderRecord).filter(OrderRecord.id == norm_id).first()
+    if not order:
+        return {"status": "blocked", "executed": False, "error": f"Order {norm_id} not found."}, "failed", None
+
+    # 1. Customer verification
+    if order.customer_id != context.customer_id:
+        return {"status": "blocked", "executed": False, "reason": "Order does not belong to customer."}, "blocked", None
+
+    # 2. Idempotency & Eligibility
+    already_refunded = order.refunded_inr or 0
+    remaining_refundable = order.total_inr - already_refunded
+    
+    if order.payment_status == "Refunded" or remaining_refundable <= 0:
+        return {
+            "status": "blocked",
+            "executed": False,
+            "reason": f"Order {order.id} is already fully refunded (₹{already_refunded} refunded)."
+        }, "blocked", None
+
+    eligible_payment_statuses = ["Paid", "Duplicate Charge", "Payment Deducted (Pending Sync)"]
+    if order.payment_status not in eligible_payment_statuses:
+        return {
+            "status": "blocked",
+            "executed": False,
+            "reason": f"Order payment status '{order.payment_status}' is not eligible for refund."
+        }, "blocked", None
+
+    amount = int(amountInr)
+    if amount <= 0:
+        return {"status": "blocked", "executed": False, "reason": "Refund amount must be greater than 0."}, "blocked", None
+
+    if amount > remaining_refundable:
+        return {
+            "status": "blocked",
+            "executed": False,
+            "reason": f"Requested refund ₹{amount} exceeds remaining refundable balance of ₹{remaining_refundable}."
+        }, "blocked", None
+
+    limit_inr = context.policy_config.auto_refund_limit_inr
+    auto_deploy = context.policy_config.auto_deploy_enabled
+
+    # 3. Check Auto-Refund Limit and Review Mode
+    if amount > limit_inr or not auto_deploy:
+        approval_id = f"APR-{uuid.uuid4().hex[:6].upper()}"
+        approval_data = {
+            "id": approval_id,
+            "actionType": "refund",
+            "orderId": order.id,
+            "customerId": order.customer_id,
+            "amountInr": amount,
+            "reason": reason,
+            "proposedAt": utc_now().isoformat()
+        }
+
+        if context.ticket:
+            context.ticket.pending_approval_json = json.dumps(approval_data)
+            context.ticket.status = "Pending Approval"
+            context.ticket.updated_at = utc_now()
+
+            # Create admin notification
+            notif_id = f"NOTIF-{uuid.uuid4().hex[:6].upper()}"
+            notif = AdminNotification(
+                id=notif_id,
+                ticket_id=context.ticket.id,
+                customer_name=context.customer.name if context.customer else "Customer",
+                severity="urgent",
+                title=f"High-Value Refund Pending Approval: ₹{amount}",
+                reason=f"Order {order.id}: {reason} (Limit: ₹{limit_inr})",
+                sentiment_score=context.ticket.sentiment_score,
+                read=False,
+                created_at=utc_now()
+            )
+            context.db.add(notif)
+            context.db.commit()
+
+        return {
+            "status": "pending_approval",
+            "executed": False,
+            "requiresApproval": True,
+            "approvalId": approval_id,
+            "limitInr": limit_inr,
+            "amountInr": amount,
+            "message": f"₹{amount} exceeds automated refund limit of ₹{limit_inr}. Queued for human supervisor approval."
+        }, "completed", {"toolName": "issue_order_refund", "label": f"Approval queued · {order.id}"}
+
+    # 4. Execute authorized refund
+    order.payment_status = "Refunded"
+    order.order_status = "Refunded"
+    order.refunded_inr = already_refunded + amount
+    order.refund_reason = reason
+
+    if context.ticket:
+        context.ticket.updated_at = utc_now()
+
+    context.db.commit()
+    context.db.refresh(order)
+
+    return {
+        "status": "executed",
+        "executed": True,
+        "orderId": order.id,
+        "refundedInr": order.refunded_inr,
+        "paymentStatus": order.payment_status
+    }, "completed", {"toolName": "issue_order_refund", "label": f"Refunded ₹{amount} · {order.id}"}
+
+def initiate_exchange_or_return(context: ToolContext, orderId: str, action: str, targetSize: Optional[str] = None, **kwargs) -> Tuple[Dict[str, Any], str, Optional[Dict[str, str]]]:
+    """Initiate a 14-day size exchange or generate a prepaid return label for a delivered order."""
+    norm_id = _normalize_order_id(orderId)
+    order = context.db.query(OrderRecord).filter(OrderRecord.id == norm_id).first()
+    if not order:
+        return {"executed": False, "error": f"Order {norm_id} not found."}, "failed", None
+
+    if order.customer_id != context.customer_id:
+        return {"executed": False, "error": "Order does not belong to customer."}, "blocked", None
+
+    act = "exchange" if action == "exchange" else "return_label"
+    label_code = f"RL-{random.randint(10000, 89999)}-IN"
+    order.tracking_code = label_code
+
+    if act == "exchange":
+        order.order_status = "Exchange Initiated"
+        if targetSize and order.items_json:
+            try:
+                items = json.loads(order.items_json)
+                if items and isinstance(items, list):
+                    items[0]["size"] = targetSize
+                    order.items_json = json.dumps(items)
+            except Exception:
+                pass
+    else:
+        order.order_status = "Return Label Sent"
+
+    if context.ticket:
+        context.ticket.updated_at = utc_now()
+
+    context.db.commit()
+    context.db.refresh(order)
+
+    chip_label = f"Exchange {targetSize or ''} · {order.id}".strip() if act == "exchange" else f"Return label · {label_code}"
+    return {
+        "executed": True,
+        "action": act,
+        "orderId": order.id,
+        "trackingCode": label_code,
+        "orderStatus": order.order_status,
+        "targetSize": targetSize
+    }, "completed", {"toolName": "initiate_exchange_or_return", "label": chip_label}
+
+def cancel_order(context: ToolContext, orderId: str, reason: Optional[str] = None, **kwargs) -> Tuple[Dict[str, Any], str, Optional[Dict[str, str]]]:
+    """Cancel order under Order Cancellation Policy if not yet dispatched."""
+    norm_id = _normalize_order_id(orderId)
+    order = context.db.query(OrderRecord).filter(OrderRecord.id == norm_id).first()
+    if not order:
+        return {"executed": False, "error": f"Order {norm_id} not found."}, "failed", None
+
+    if order.customer_id != context.customer_id:
+        return {"executed": False, "error": "Order does not belong to customer."}, "blocked", None
+
+    cancellable = ["Payment Pending", "Confirmed", "Packed · Ships Today"]
+    if order.order_status not in cancellable:
+        return {
+            "executed": False,
+            "orderId": order.id,
+            "currentStatus": order.order_status,
+            "message": f"Order {order.id} is already '{order.order_status}' and cannot be cancelled per Cancellation Policy. Offer a free 14-day return upon delivery instead."
+        }, "blocked", None
+
+    order.order_status = "Cancelled"
+    if order.payment_status in ["Paid", "Duplicate Charge"]:
+        order.payment_status = "Refunded"
+        order.refunded_inr = order.total_inr
+        order.refund_reason = reason or "Customer requested order cancellation before dispatch"
+
+    if context.ticket:
+        context.ticket.updated_at = utc_now()
+
+    context.db.commit()
+    context.db.refresh(order)
+
+    return {
+        "executed": True,
+        "orderId": order.id,
+        "orderStatus": order.order_status,
+        "paymentStatus": order.payment_status,
+        "refundedInr": order.refunded_inr or 0
+    }, "completed", {"toolName": "cancel_order", "label": f"Cancelled · {order.id}"}
+
+def process_warranty_claim(context: ToolContext, orderId: str, defectDescription: str, **kwargs) -> Tuple[Dict[str, Any], str, Optional[Dict[str, str]]]:
+    """Approve and dispatch free replacement under Warranty Policy."""
+    norm_id = _normalize_order_id(orderId)
+    order = context.db.query(OrderRecord).filter(OrderRecord.id == norm_id).first()
+    if not order:
+        return {"executed": False, "error": f"Order {norm_id} not found."}, "failed", None
+
+    if order.customer_id != context.customer_id:
+        return {"executed": False, "error": "Order does not belong to customer."}, "blocked", None
+
+    replacement_code = f"WR-{random.randint(10000, 89999)}-IN"
+    order.order_status = "Warranty Replacement"
+    order.tracking_code = replacement_code
+
+    if context.ticket:
+        context.ticket.updated_at = utc_now()
+
+    context.db.commit()
+    context.db.refresh(order)
+
+    return {
+        "executed": True,
+        "orderId": order.id,
+        "orderStatus": order.order_status,
+        "replacementTracking": replacement_code,
+        "defectDescription": defectDescription
+    }, "completed", {"toolName": "process_warranty_claim", "label": f"Warranty replacement · {replacement_code}"}
+
+def request_human_assistance(context: ToolContext, reason: str, **kwargs) -> Tuple[Dict[str, Any], str, Optional[Dict[str, str]]]:
+    """Immediately hand off conversation to human specialist and pause further automated AI replies."""
+    ticket = context.ticket
+    if ticket:
+        ticket.human_requested = True
+        ticket.human_requested_reason = reason
+        ticket.ai_paused_for_human = True
+        ticket.status = "Human Requested"
+        ticket.priority = "P1"
+        ticket.priority_label = "Urgent"
+        ticket.updated_at = utc_now()
+
+        notif_id = f"NOTIF-{uuid.uuid4().hex[:6].upper()}"
+        notif = AdminNotification(
+            id=notif_id,
+            ticket_id=ticket.id,
+            customer_name=context.customer.name if context.customer else "Customer",
+            severity="critical",
+            title=f"Human Assistance Requested: {ticket.id}",
+            reason=reason,
+            sentiment_score=ticket.sentiment_score,
+            read=False,
+            created_at=utc_now()
+        )
+        context.db.add(notif)
+        context.db.commit()
+
+    return {
+        "escalated": True,
+        "status": "Human Requested",
+        "assignedTo": ticket.assigned_to if ticket else "Priya S."
+    }, "completed", {"toolName": "request_human_assistance", "label": "Escalated to Priya S."}
+
+def update_ticket_status(context: ToolContext, topic: Optional[str] = None, priority: Optional[str] = None, status: Optional[str] = None, **kwargs) -> Tuple[Dict[str, Any], str, Optional[Dict[str, str]]]:
+    """Update ticket topic, priority (P1/P2/P3), and status."""
+    ticket = context.ticket
+    if not ticket:
+        return {"updated": False}, "completed", None
+
+    if topic:
+        ticket.topic = topic.strip()
+    if priority in ["P1", "P2", "P3"]:
+        ticket.priority = priority
+        ticket.priority_label = "Urgent" if priority == "P1" else ("High" if priority == "P2" else "Normal")
+    if status and not ticket.human_requested and not ticket.pending_approval_json:
+        if status in ["Open", "AI Handled", "Human Requested", "Pending Approval", "Resolved"]:
+            ticket.status = status
+
+    ticket.updated_at = utc_now()
+    context.db.commit()
+
+    return {
+        "updated": True,
+        "status": ticket.status,
+        "priority": ticket.priority,
+        "topic": ticket.topic
+    }, "completed", None
+
+TOOL_REGISTRY = {
+    "lookup_customer_profile": lookup_customer_profile,
+    "lookup_order": lookup_order,
+    "list_customer_orders": list_customer_orders,
+    "search_store_policy": search_store_policy,
+    "read_policy_pdf": read_policy_pdf,
+    "sync_pending_payment": sync_pending_payment,
+    "issue_order_refund": issue_order_refund,
+    "initiate_exchange_or_return": initiate_exchange_or_return,
+    "cancel_order": cancel_order,
+    "process_warranty_claim": process_warranty_claim,
+    "request_human_assistance": request_human_assistance,
+    "update_ticket_status": update_ticket_status,
+}
+
+def execute_d2c_tool(
+    context: ToolContext,
+    tool_name: str,
+    args: Dict[str, Any],
+    step_number: int
+) -> Tuple[Dict[str, Any], str, Optional[Dict[str, str]]]:
+    """
+    Executes a tool within trusted customer context and records an AgentTrace row.
+    """
+    fn = TOOL_REGISTRY.get(tool_name)
+    start_time = time.perf_counter()
+
+    if not fn:
+        duration_ms = max(1, int((time.perf_counter() - start_time) * 1000))
+        err_res = {"error": f"Unknown tool: {tool_name}"}
+        trace = AgentTrace(
+            id=f"TRC-{uuid.uuid4().hex[:6].upper()}",
+            ticket_id=context.ticket_id,
+            step_number=step_number,
+            tool_name=tool_name,
+            arguments_json=json.dumps(args),
+            result_json=json.dumps(err_res),
+            status="failed",
+            duration_ms=duration_ms,
+            timestamp=utc_now()
+        )
+        context.db.add(trace)
+        context.db.commit()
+        return err_res, "failed", None
+
+    try:
+        result, status, chip = fn(context, **args)
+    except Exception as e:
+        logger.error(f"Error executing tool {tool_name}: {e}", exc_info=True)
+        result = {"error": str(e)}
+        status = "failed"
+        chip = None
+
+    duration_ms = max(1, int((time.perf_counter() - start_time) * 1000))
+
+    # Persist agent trace
+    trace = AgentTrace(
+        id=f"TRC-{uuid.uuid4().hex[:6].upper()}",
+        ticket_id=context.ticket_id,
+        step_number=step_number,
+        tool_name=tool_name,
+        arguments_json=json.dumps(args),
+        result_json=json.dumps(result),
+        status=status,
+        duration_ms=duration_ms,
+        timestamp=utc_now()
+    )
+    context.db.add(trace)
+    context.db.commit()
+
+    return result, status, chip

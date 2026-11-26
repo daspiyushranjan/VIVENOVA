@@ -1,12 +1,13 @@
 import uuid
 import json
+import logging
 from datetime import datetime, timezone, timedelta
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models.entities import (
-    User, Customer, Ticket, Message, AgentTrace, AdminNotification, utc_now
+    User, Customer, OrderRecord, Ticket, Message, AgentTrace, AdminNotification, utc_now
 )
 from app.schemas.api_schemas import (
     CreateTicketRequest, ReplyTicketRequest, UpdateTicketRequest,
@@ -17,7 +18,10 @@ from app.services.state_service import (
     build_state, serialize_ticket, serialize_message, serialize_notification
 )
 from app.services.realtime import manager
+from app.services.agent.agent import run_deskpilot_agent
 from app.routers.deps import require_auth, require_admin
+
+logger = logging.getLogger("deskpilot.routers.tickets")
 
 router = APIRouter(prefix="/api/tickets", tags=["tickets"])
 
@@ -99,11 +103,20 @@ async def create_ticket(
 
     serialized_ticket = serialize_ticket(ticket)
     serialized_msg = serialize_message(first_msg)
-    state = build_state(user, db)
 
-    # Realtime notification
+    # Realtime notification for ticket and message creation
     await manager.broadcast_message_created(ticket_id, serialized_msg)
     await manager.broadcast_ticket_updated(ticket_id, serialized_ticket)
+
+    # Autonomous Conversation Brain: Trigger agent turn for customer
+    try:
+        run_deskpilot_agent(ticket_id=ticket.id, db=db)
+        db.refresh(ticket)
+        serialized_ticket = serialize_ticket(ticket)
+    except Exception as e:
+        logger.error(f"Error running agent on new ticket {ticket.id}: {e}", exc_info=True)
+
+    state = build_state(user, db)
 
     return {
         "ticket": serialized_ticket,
@@ -160,17 +173,32 @@ async def reply_ticket(
     db.add(new_msg)
 
     ticket.updated_at = now
-    if role == "admin" and ticket.status == "Open":
-        ticket.status = "AI Handled"
+    if role == "admin":
+        ticket.ai_suggested_reply = None
+        if ticket.status == "Open":
+            ticket.status = "AI Handled"
+    elif role == "customer":
+        if ticket.status == "Resolved":
+            ticket.status = "Open"
+
     db.commit()
     db.refresh(ticket)
 
-    serialized_ticket = serialize_ticket(ticket)
     serialized_msg = serialize_message(new_msg)
-    state = build_state(user, db)
-
     await manager.broadcast_message_created(ticket.id, serialized_msg)
+
+    # If customer replied, trigger autonomous AI response turn
+    if role == "customer":
+        try:
+            run_deskpilot_agent(ticket_id=ticket.id, db=db)
+            db.refresh(ticket)
+        except Exception as e:
+            logger.error(f"Error running agent on reply for ticket {ticket.id}: {e}", exc_info=True)
+
+    serialized_ticket = serialize_ticket(ticket)
     await manager.broadcast_ticket_updated(ticket.id, serialized_ticket)
+
+    state = build_state(user, db)
 
     return {
         "ticket": serialized_ticket,
@@ -255,7 +283,7 @@ async def request_human(
     ticket.updated_at = now
 
     # Add trace
-    step_num = len(ticket.agent_traces) + 1
+    step_num = len(ticket.agent_traces) + 1 if ticket.agent_traces else 1
     trace = AgentTrace(
         id=f"TRC-{uuid.uuid4().hex[:6].upper()}",
         ticket_id=ticket.id,
@@ -311,27 +339,38 @@ async def request_human(
         "state": state
     }
 
-# ====== AI-DEPENDENT ENDPOINTS (STUBBED FOR LOOP 1) ======
-
 @router.post("/{ticket_id}/run-ai")
-def run_ai_stub(
+def run_ai(
     ticket_id: str,
     payload: RunAiRequest,
     user: User = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
+    """Admin triggers Gemini agent on ticket (modes: auto, draft, send)."""
     ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
     if not ticket:
         raise HTTPException(status_code=404, detail="Ticket not found.")
 
+    mode = payload.mode or "auto"
+    options = {
+        "forceSend": mode == "send",
+        "draftOnly": mode == "draft"
+    }
+
+    try:
+        updated_ticket = run_deskpilot_agent(ticket_id, options=options, db=db)
+    except Exception as e:
+        logger.error(f"Error in run_ai on ticket {ticket_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"AI agent error: {str(e)}")
+
     return {
-        "ticket": serialize_ticket(ticket),
+        "ticket": serialize_ticket(updated_ticket),
         "state": build_state(user, db),
-        "agentWarning": "AI not connected yet"
+        "agentWarning": None
     }
 
 @router.post("/{ticket_id}/approve-suggested")
-async def approve_suggested_stub(
+async def approve_suggested(
     ticket_id: str,
     payload: ApproveSuggestedRequest,
     user: User = Depends(require_admin),
@@ -350,7 +389,7 @@ async def approve_suggested_stub(
         id=f"MSG-{uuid.uuid4().hex[:6].upper()}",
         ticket_id=ticket.id,
         role="gemini_agent",
-        author_name="DeskPilot AI (Approved)",
+        author_name=f"{user.name} (Approved)",
         body=body_to_send,
         tool_chips_json=None,
         created_at=now
@@ -376,24 +415,117 @@ async def approve_suggested_stub(
     }
 
 @router.post("/{ticket_id}/approval")
-def approval_decision_stub(
+async def approval_decision(
     ticket_id: str,
     payload: ApprovalDecisionRequest,
     user: User = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
+    """
+    Admin approves or declines pending high-value refund or action.
+    Re-validates everything in code before executing state change.
+    """
     ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
     if not ticket:
         raise HTTPException(status_code=404, detail="Ticket not found.")
 
-    ticket.pending_approval_json = None
-    ticket.updated_at = utc_now()
-    db.commit()
-    db.refresh(ticket)
+    if not ticket.pending_approval_json:
+        raise HTTPException(status_code=404, detail="No pending approval found for this ticket.")
 
+    try:
+        approval = json.loads(ticket.pending_approval_json)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Corrupted pending approval payload.")
+
+    now = utc_now()
+    decision = payload.decision.lower()
+
+    if decision == "approve":
+        order_id = approval.get("orderId")
+        amount = int(approval.get("amountInr", 0))
+
+        # Re-validate EVERYTHING in code
+        order = db.query(OrderRecord).filter(OrderRecord.id == order_id).first()
+        if not order:
+            raise HTTPException(status_code=400, detail=f"Referenced order {order_id} no longer exists.")
+
+        if order.customer_id != ticket.customer_id:
+            raise HTTPException(status_code=400, detail="Security violation: Order does not match ticket customer.")
+
+        already_refunded = order.refunded_inr or 0
+        remaining = order.total_inr - already_refunded
+
+        if remaining <= 0 or order.payment_status == "Refunded":
+            raise HTTPException(status_code=400, detail=f"Order {order_id} has already been refunded.")
+
+        if amount > remaining or amount <= 0:
+            raise HTTPException(status_code=400, detail=f"Invalid approval refund amount ₹{amount} (remaining: ₹{remaining}).")
+
+        # Execute refund state changes
+        order.payment_status = "Refunded"
+        order.order_status = "Refunded"
+        order.refunded_inr = already_refunded + amount
+        order.refund_reason = approval.get("reason", "Approved by human administrator")
+
+        # Add customer-visible confirmation message
+        approval_msg = Message(
+            id=f"MSG-{uuid.uuid4().hex[:6].upper()}",
+            ticket_id=ticket.id,
+            role="admin",
+            author_name=f"{user.name} (Approved)",
+            body=f"Approved your ₹{amount:,} refund for {order.id}. It will reflect in your account within 3–5 business days.",
+            tool_chips_json=json.dumps([{"toolName": "approval", "label": f"Approved refund ₹{amount}"}]),
+            created_at=now
+        )
+        db.add(approval_msg)
+
+        ticket.pending_approval_json = None
+        ticket.status = "Resolved"
+        ticket.updated_at = now
+
+        db.commit()
+        db.refresh(ticket)
+
+        serialized_msg = serialize_message(approval_msg)
+        serialized_ticket = serialize_ticket(ticket)
+
+        await manager.broadcast_message_created(ticket.id, serialized_msg)
+        await manager.broadcast_ticket_updated(ticket.id, serialized_ticket)
+
+    elif decision == "decline":
+        order_id = approval.get("orderId")
+
+        decline_msg = Message(
+            id=f"MSG-{uuid.uuid4().hex[:6].upper()}",
+            ticket_id=ticket.id,
+            role="admin",
+            author_name=f"{user.name} (Specialist)",
+            body=f"We reviewed your refund request for {order_id} and cannot approve a direct payout under our current policy, though we can offer an instant size exchange or store credit.",
+            tool_chips_json=json.dumps([{"toolName": "approval", "label": "Refund declined"}]),
+            created_at=now
+        )
+        db.add(decline_msg)
+
+        ticket.pending_approval_json = None
+        ticket.status = "Open"
+        ticket.updated_at = now
+
+        db.commit()
+        db.refresh(ticket)
+
+        serialized_msg = serialize_message(decline_msg)
+        serialized_ticket = serialize_ticket(ticket)
+
+        await manager.broadcast_message_created(ticket.id, serialized_msg)
+        await manager.broadcast_ticket_updated(ticket.id, serialized_ticket)
+
+    else:
+        raise HTTPException(status_code=400, detail="Invalid decision value. Must be 'approve' or 'decline'.")
+
+    state = build_state(user, db)
     return {
-        "ticket": serialize_ticket(ticket),
-        "state": build_state(user, db)
+        "ticket": serialized_ticket,
+        "state": state
     }
 
 @router.post("/{ticket_id}/analyze-sentiment")
@@ -409,7 +541,7 @@ def analyze_sentiment_stub(
     return {
         "ticket": serialize_ticket(ticket),
         "state": build_state(user, db),
-        "agentWarning": "AI not connected yet"
+        "agentWarning": "AI triage scheduled for Loop 4"
     }
 
 @router.post("/auto-triage")
@@ -420,5 +552,5 @@ def auto_triage_stub(
     return {
         "processedCount": 0,
         "state": build_state(user, db),
-        "agentWarning": "AI not connected yet"
+        "agentWarning": "AI auto-triage scheduled for Loop 4"
     }

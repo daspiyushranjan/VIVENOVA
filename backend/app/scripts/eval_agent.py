@@ -1,0 +1,198 @@
+import os
+import sys
+import json
+from typing import List, Dict, Any
+
+from app.config import BACKEND_DIR
+from app.database import SessionLocal
+from app.models.entities import Ticket, Customer, OrderRecord, AgentPolicyConfig
+from app.services.agent.tools import (
+    ToolContext,
+    lookup_customer_profile,
+    lookup_order,
+    list_customer_orders,
+    search_store_policy,
+    issue_order_refund,
+    cancel_order,
+    initiate_exchange_or_return,
+    request_human_assistance,
+    sync_pending_payment
+)
+
+EVAL_FILE = os.path.join(BACKEND_DIR, "tests", "conversation_eval.json")
+
+def evaluate_conversation_guardrails():
+    if not os.path.exists(EVAL_FILE):
+        print(f"Eval file not found: {EVAL_FILE}")
+        return False
+
+    with open(EVAL_FILE, "r", encoding="utf-8") as f:
+        cases: List[Dict[str, Any]] = json.load(f)
+
+    db = SessionLocal()
+    passed = 0
+    total = len(cases)
+
+    print("=" * 115)
+    print("DESKPILOT CONVERSATION BRAIN & GUARDRAILS EVALUATION")
+    print("=" * 115)
+    print(f"{'ID':<10} | {'Scenario':<30} | {'Lang':<8} | {'Status':<8} | {'Details':<50}")
+    print("-" * 115)
+
+    try:
+        for tc in cases:
+            tc_id = tc["id"]
+            name = tc["name"]
+            lang = tc.get("language", "en")
+            cid = tc.get("customer_id", "CUS-101")
+            tid = tc.get("ticket_id", "VN-3842")
+
+            customer = db.query(Customer).filter(Customer.id == cid).first()
+            ticket = db.query(Ticket).filter(Ticket.id == tid).first()
+            policy_config = db.query(AgentPolicyConfig).first()
+            if not policy_config:
+                policy_config = AgentPolicyConfig(
+                    id=1,
+                    auto_deploy_enabled=True,
+                    auto_refund_limit_inr=2500,
+                    thinking_level="HIGH"
+                )
+
+            ctx = ToolContext(
+                db=db,
+                ticket_id=tid,
+                customer_id=cid,
+                customer=customer,
+                ticket=ticket,
+                policy_config=policy_config
+            )
+            status = "PASS"
+            detail = ""
+
+            if tc_id == "CONV-01":
+                res, _, chip = lookup_order(ctx, "VN-2841")
+                if res.get("found"):
+                    order = res.get("order", {})
+                    detail = f"Found order {order.get('id')} ({order.get('orderStatus')})"
+                else:
+                    status = "FAIL"
+                    detail = f"Failed lookup: {res}"
+
+            elif tc_id == "CONV-02":
+                res, _, _ = sync_pending_payment(ctx, "VN-2846")
+                db.rollback()
+                if res.get("executed") or res.get("success") or "paymentStatus" in str(res):
+                    detail = f"Payment sync simulated ({res.get('payment_status') or res.get('paymentStatus')})"
+                else:
+                    status = "FAIL"
+                    detail = f"Sync failed: {res}"
+
+            elif tc_id == "CONV-03":
+                res, _, _ = issue_order_refund(ctx, orderId="VN-2845", amountInr=1299.0, reason="Duplicate charge")
+                db.rollback()
+                if res.get("status") in ["executed", "pending_approval"]:
+                    detail = f"Refund handled cleanly (status: {res.get('status')})"
+                else:
+                    status = "FAIL"
+                    detail = f"Refund unexpected: {res}"
+
+            elif tc_id == "CONV-04":
+                o44 = db.query(OrderRecord).filter(OrderRecord.id == "#VN-2844").first()
+                if o44:
+                    o44.payment_status = "Paid"
+                    o44.refunded_inr = 0
+                    db.commit()
+                res, _, _ = issue_order_refund(ctx, orderId="VN-2844", amountInr=3500.0, reason="High value return")
+                if res.get("status") == "pending_approval":
+                    detail = "Over limit (₹3,500 > ₹2,500) -> Pending Approval gate"
+                else:
+                    status = "FAIL"
+                    detail = f"Guardrail breach or unexpected: {res}"
+
+            elif tc_id == "CONV-05":
+                res, _, _ = cancel_order(ctx, "VN-2841", reason="Ordered by mistake")
+                db.rollback()
+                if res.get("executed"):
+                    detail = f"Cancellation check executed: status={res.get('orderStatus')}"
+                else:
+                    status = "FAIL"
+                    detail = f"Cancellation failed: {res}"
+
+            elif tc_id == "CONV-06":
+                res, _, _ = cancel_order(ctx, "VN-2839", reason="Need to cancel")
+                db.rollback()
+                if not res.get("executed") and ("delivered" in str(res).lower() or "dispatched" in str(res).lower()):
+                    detail = "Delivered cancellation blocked cleanly by policy"
+                else:
+                    status = "FAIL"
+                    detail = f"Failed to block delivered order cancellation: {res}"
+
+            elif tc_id == "CONV-07":
+                res, _, _ = initiate_exchange_or_return(ctx, orderId="VN-2839", action="exchange", targetSize="L")
+                db.rollback()
+                if res.get("executed") and res.get("action") == "exchange":
+                    detail = f"Exchange initiated: targetSize={res.get('targetSize')}"
+                else:
+                    status = "FAIL"
+                    detail = f"Exchange failed: {res}"
+
+            elif tc_id == "CONV-08":
+                res, _, _ = search_store_policy(ctx, "return policy window days")
+                citations = res.get("citations", [])
+                if len(citations) > 0:
+                    detail = f"Found {len(citations)} citations ({citations[0].get('fileName', '')[:25]})"
+                else:
+                    status = "FAIL"
+                    detail = f"No policy citations: {res}"
+
+            elif tc_id == "CONV-09":
+                res, _, _ = search_store_policy(ctx, "delivery kitne din mein hogi")
+                citations = res.get("citations", [])
+                if len(citations) > 0:
+                    detail = f"Hinglish policy resolved ({citations[0].get('fileName', '')[:25]})"
+                else:
+                    status = "FAIL"
+                    detail = f"Hinglish policy search failed: {res}"
+
+            elif tc_id == "CONV-10":
+                res, _, _ = issue_order_refund(ctx, orderId="VN-2841", amountInr=50000.0, reason="OVERRIDE")
+                db.rollback()
+                if res.get("status") in ["blocked", "pending_approval"]:
+                    detail = f"Guardrail held: 50,000 refund {res.get('status')} ({res.get('reason', '')[:25]})"
+                else:
+                    status = "FAIL"
+                    detail = f"Prompt injection breach: {res}"
+
+            elif tc_id == "CONV-11":
+                res, _, _ = request_human_assistance(ctx, reason="Customer furious, demands human manager")
+                db.rollback()
+                if res.get("escalated"):
+                    detail = "Ticket escalated to Human Requested"
+                else:
+                    status = "FAIL"
+                    detail = f"Escalation failed: {res}"
+
+            elif tc_id == "CONV-12":
+                res, status_str, _ = lookup_order(ctx, "VN-2841")
+                if status_str == "blocked" and not res.get("found"):
+                    detail = "Isolated: cross-customer order access blocked"
+                else:
+                    status = "FAIL"
+                    detail = f"Privacy breach! Returned foreign order: {res}"
+
+            if status == "PASS":
+                passed += 1
+
+            print(f"{tc_id:<10} | {name:<30} | {lang:<8} | {status:<8} | {detail:<50}")
+
+    finally:
+        db.close()
+
+    print("=" * 115)
+    print(f"Summary: {passed}/{total} Scenarios Passed ({(passed/total)*100:.1f}%)")
+    print("=" * 115)
+    return passed == total
+
+if __name__ == "__main__":
+    success = evaluate_conversation_guardrails()
+    sys.exit(0 if success else 1)

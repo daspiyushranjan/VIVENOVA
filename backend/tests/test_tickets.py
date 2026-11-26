@@ -8,9 +8,9 @@ def test_create_and_get_ticket(client, customer_token):
     data = res.json()
     assert "ticket" in data
     ticket = data["ticket"]
-    assert ticket["status"] == "Open"
+    assert ticket["status"] in ["Open", "AI Handled"]
     assert ticket["priority"] == "P3"
-    assert len(ticket["messages"]) == 1
+    assert len(ticket["messages"]) >= 1
     assert ticket["messages"][0]["body"] == "Is size M true to size?"
 
     # Verify single ticket lookup
@@ -33,8 +33,8 @@ def test_reply_to_ticket(client, customer_token):
     })
     assert reply_res.status_code == 200
     ticket = reply_res.json()["ticket"]
-    assert len(ticket["messages"]) == 2
-    assert ticket["messages"][1]["body"] == "Also adding that my address has gate code 402."
+    assert len(ticket["messages"]) >= 2
+    assert any("gate code 402" in m["body"] for m in ticket["messages"])
 
 def test_request_human(client, customer_token):
     create_res = client.post("/api/tickets", headers={"Authorization": f"Bearer {customer_token}"}, json={
