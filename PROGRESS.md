@@ -97,11 +97,36 @@
     - Results: 12/12 Scenarios Passed (100.0%)
   - [x] Automated Tests: 32/32 pytest tests passing green in `backend/tests/` (including 13 new agent & guardrail tests)
 
-- [ ] **Loop 4: Autonomous Ticketing & Triage**
-  - [ ] Automated ticket classification (category, P1/P2/P3 priority, sentiment score 0–100)
-  - [ ] Dynamic SLA target calculation and timer alerts
-  - [ ] Smart ticket routing to agent queues
-  - [ ] Wire "Auto-triage with Gemini" button in agent console
+- [x] **Loop 4: Autonomous Ticketing & Triage**
+  - [x] Triage & Sentiment Engine (`backend/app/services/triage.py`):
+    - Structured output with Gemini (`TriageLLMOutput`) for topic, priority (P1/P2/P3), sentimentScore (0-100), sentimentLabel (Critical, Frustrated, Neutral, Satisfied), sentimentReason, and triageSummary
+    - Multilingual intelligence supporting English and Hinglish (colloquial Romanized Hindi-English mix)
+    - Hybrid rules in code: payment deducted / duplicate charge / login blocked => at least P2; sentiment < 20 => at least P1; VIP segment bumps priority 1 level; pending refund approval => at least P2; resolved tickets immutable; monotonic priority (never downgrades automatically)
+    - Deterministic keyword fallback on LLM failure / rate-limit ensuring zero blocking of customer tickets
+    - Manual override locks (`topic_locked`, `priority_locked`) set via PATCH survive subsequent automated runs
+  - [x] Dynamic SLA Service & Monitor (`backend/app/services/sla.py`, `backend/app/services/sla_monitor.py`):
+    - SLAs: P1 = 30m, P2 = 4h, P3 = 24h scaled by `SLA_SCALE` environment variable (default 1.0)
+    - SLA label calculation: dynamic countdown (`in 2h 14m`), breached indicator (`breached 12m ago`), frozen on "Resolved"
+    - Background monitor running every 30s in FastAPI lifespan: creates deduplicated warning at >= 80% SLA, breach notification at >= 100% SLA, logs lifecycle events, broadcasts `ticket.updated` and `notification.urgent`
+  - [x] Smart Routing Engine (`backend/app/services/routing.py`):
+    - Assigns escalated tickets by skill match (`Priya S.` = Billing & General lead, `Aakash Verma` = Orders & Shipping, `Neha Sharma` = Returns & Warranty) and lowest active P1/P2 workload
+    - AI tickets assigned to `"DeskPilot AI"`; human takeover transitions cleanly to human agent
+    - Audit Trail: `ticket_events` table tracking `created`, `triaged`, `routed`, `escalated`, `sla_warning`, `sla_breached`, `resolved`
+  - [x] Endpoints & Automation:
+    - Auto-triage triggers automatically on ticket creation and customer reply (runs asynchronously without blocking chat)
+    - Critical sentiment (< 20) generates deduplicated urgent admin notifications
+    - Real endpoints implemented: `POST /api/tickets/auto-triage` (concurrency limit 3), `POST /api/tickets/{id}/analyze-sentiment`, `GET /api/tickets/{id}/events`
+  - [x] Frontend SLA Timers & Sorting:
+    - Default inbox sort: breached first, then least remaining SLA time
+    - Local 30-second countdown timer updating from `slaDueAt` with server `slaDueLabel` fallback
+    - Frontend build compiles cleanly (0 errors)
+  - [x] Triage Evaluation Suite (`backend/tests/triage_eval.json` & `npm run eval:triage`):
+    - 20 labeled test cases (12 English, 8 Hinglish)
+    - Results: Topic Accuracy: 19/20 (95.0%) [Target: >= 85%]
+    - Priority Exact Match: 19/20 (95.0%) [Target: >= 80%]
+    - Priority Within 1 Level: 20/20 (100.0%) [Target: >= 95%]
+    - Sentiment Label Accuracy: 15/20 (75.0%) [Target: >= 75%]
+  - [x] Automated Tests: 48/48 pytest tests passing green in `backend/tests/` (including 16 new triage, SLA, and routing tests)
 
 - [ ] **Loop 5: Agent Console & Realtime Copilot**
   - [ ] AI Suggested Reply drafting with confidence scoring

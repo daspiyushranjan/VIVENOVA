@@ -48,3 +48,19 @@ class ConnectionManager:
         await self.broadcast("notification.urgent", notification_data)
 
 manager = ConnectionManager()
+
+def safe_broadcast(coro):
+    """Safely dispatches async WebSocket broadcasts whether in or out of an active event loop."""
+    try:
+        import asyncio
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+
+        if loop and loop.is_running():
+            asyncio.create_task(coro)
+        else:
+            asyncio.run(coro)
+    except Exception as e:
+        logger.warning(f"safe_broadcast failed: {e}")

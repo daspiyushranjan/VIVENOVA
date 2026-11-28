@@ -1,8 +1,10 @@
+import asyncio
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
 from app.database import init_db
+from app.services.sla_monitor import sla_monitor_task
 from app.routers import (
     auth, state, tickets, orders, knowledge, policy, notifications, websocket
 )
@@ -10,7 +12,15 @@ from app.routers import (
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
-    yield
+    monitor_task = asyncio.create_task(sla_monitor_task())
+    try:
+        yield
+    finally:
+        monitor_task.cancel()
+        try:
+            await monitor_task
+        except asyncio.CancelledError:
+            pass
 
 app = FastAPI(
     title="DeskPilot API",

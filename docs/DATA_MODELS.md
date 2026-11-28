@@ -94,6 +94,11 @@ Primary support ticket entity holding conversation state, triage, SLA, and routi
 | `status` | VARCHAR(32) | NOT NULL, DEFAULT 'Open' | `'Open'`, `'AI Handled'`, `'Human Requested'`, `'Pending Approval'`, `'Resolved'` |
 | `sla_due_at` | DATETIME | NOT NULL | Calculated SLA target time (used to dynamically compute `sla_due_label` in responses) |
 | `assigned_to` | VARCHAR(128) | NOT NULL, DEFAULT 'Priya S.' | Assigned agent or "DeskPilot AI" |
+| `topic_locked` | BOOLEAN | DEFAULT FALSE | Locked against automatic triage overwrite on manual agent change |
+| `priority_locked` | BOOLEAN | DEFAULT FALSE | Locked against automatic triage overwrite on manual agent change |
+| `triage_summary` | TEXT | NULLABLE | One-line AI triage summary |
+| `sla_warning_sent` | BOOLEAN | DEFAULT FALSE | Dedupes 80% SLA warning notification |
+| `sla_breached_sent`| BOOLEAN | DEFAULT FALSE | Dedupes 100% SLA breach notification |
 | `sentiment_score` | INTEGER | NULLABLE | 0 to 100 emotional distress score |
 | `sentiment_label` | VARCHAR(32) | NULLABLE | `'Critical'`, `'Frustrated'`, `'Neutral'`, `'Satisfied'` |
 | `sentiment_reason` | TEXT | NULLABLE | AI reason for assigned sentiment score |
@@ -239,4 +244,18 @@ Storefront product catalog items.
 | `sizes_json` | TEXT | NOT NULL | JSON array of available sizes `["S", "M", "L", "XL"]` |
 | `image_url` | VARCHAR(255) | NOT NULL | Image path |
 | `in_stock` | BOOLEAN | DEFAULT TRUE | Inventory status |
+
+---
+
+### 2.12 Table: `ticket_events`
+Audit trail of lifecycle and operational transitions on tickets (Loop 4).
+
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | VARCHAR(64) | PRIMARY KEY | e.g. `EVT-3842-1` |
+| `ticket_id` | VARCHAR(64) | FOREIGN KEY (`tickets.id`), NOT NULL, INDEX | Owning ticket |
+| `event_type` | VARCHAR(32) | NOT NULL | `'created'`, `'triaged'`, `'routed'`, `'escalated'`, `'sla_warning'`, `'sla_breached'`, `'resolved'` |
+| `reason` | TEXT | NULLABLE | Contextual explanation of transition |
+| `actor` | VARCHAR(128) | NOT NULL, DEFAULT 'system' | Transition trigger (`'system'`, `'gemini'`, `'agent'`) |
+| `created_at` | DATETIME | NOT NULL | Event timestamp |
 

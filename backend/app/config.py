@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     JWT_EXPIRATION_HOURS: int = 48
     DATABASE_URL: str = "sqlite:///./data/deskpilot.db"
     CHROMA_PATH: str = "./chroma_db"
+    SLA_SCALE: float = 1.0
     CORS_ORIGINS: List[str] = [
         "http://localhost:3000",
         "http://127.0.0.1:3000",

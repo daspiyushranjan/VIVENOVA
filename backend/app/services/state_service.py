@@ -5,14 +5,16 @@ from sqlalchemy.orm import Session
 from app.models.entities import (
     User, Customer, Product, OrderRecord, Ticket, Message,
     AgentTrace, KnowledgeArticle, CompanyPolicy,
-    AdminNotification, AgentPolicyConfig
+    AdminNotification, AgentPolicyConfig, TicketEvent
 )
 
-def compute_sla_label(status: str, sla_due_at: datetime) -> str:
+def compute_sla_label(status: str, sla_due_at: datetime, now_dt: datetime = None) -> str:
     if status == "Resolved":
-        return "Closed"
+        return "Resolved"
     
-    now = datetime.now(timezone.utc)
+    now = now_dt or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
     # Ensure sla_due_at has timezone
     if sla_due_at.tzinfo is None:
         sla_due_at = sla_due_at.replace(tzinfo=timezone.utc)
@@ -20,15 +22,24 @@ def compute_sla_label(status: str, sla_due_at: datetime) -> str:
     diff = sla_due_at - now
     total_seconds = int(diff.total_seconds())
     
-    if total_seconds <= 0:
-        return "Overdue"
+    if total_seconds < 0:
+        past = abs(total_seconds)
+        h = past // 3600
+        m = (past % 3600) // 60
+        if h > 0:
+            return f"breached {h}h {m}m ago"
+        elif m > 0:
+            return f"breached {m}m ago"
+        return "breached just now"
     
     hours = total_seconds // 3600
     minutes = (total_seconds % 3600) // 60
     
     if hours > 0:
         return f"in {hours}h {minutes}m"
-    return f"in {minutes}m"
+    elif minutes > 0:
+        return f"in {minutes}m"
+    return "due now"
 
 def serialize_product(p: Product) -> Dict[str, Any]:
     try:
@@ -142,8 +153,12 @@ def serialize_ticket(t: Ticket) -> Dict[str, Any]:
         "priority": t.priority,
         "priorityLabel": t.priority_label,
         "status": t.status,
+        "slaDueAt": t.sla_due_at.isoformat() if t.sla_due_at else None,
         "slaDueLabel": compute_sla_label(t.status, t.sla_due_at),
         "assignedTo": t.assigned_to,
+        "topicLocked": bool(t.topic_locked),
+        "priorityLocked": bool(t.priority_locked),
+        "triageSummary": t.triage_summary,
         "sentimentScore": t.sentiment_score,
         "sentimentLabel": t.sentiment_label,
         "sentimentReason": t.sentiment_reason,
@@ -158,6 +173,16 @@ def serialize_ticket(t: Ticket) -> Dict[str, Any]:
         "updatedAt": t.updated_at.isoformat() if t.updated_at else "",
         "messages": messages,
         "agentTrace": agent_trace
+    }
+
+def serialize_ticket_event(e: TicketEvent) -> Dict[str, Any]:
+    return {
+        "id": e.id,
+        "ticketId": e.ticket_id,
+        "eventType": e.event_type,
+        "reason": e.reason,
+        "actor": e.actor,
+        "createdAt": e.created_at.isoformat() if e.created_at else ""
     }
 
 def serialize_knowledge_article(k: KnowledgeArticle) -> Dict[str, Any]:

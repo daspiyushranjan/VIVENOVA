@@ -1,0 +1,182 @@
+[
+  {
+    "id": "TR-EN-01",
+    "lang": "en",
+    "subject": "Duplicate credit card charge",
+    "message": "Charged twice on my credit card for order #VN-2845. Please check and refund the duplicate ₹4,950 immediately.",
+    "expected_topic": "Billing & Refunds",
+    "expected_priority": "P2",
+    "expected_sentiment_label": "Critical"
+  },
+  {
+    "id": "TR-EN-02",
+    "lang": "en",
+    "subject": "Delivery tracking status",
+    "message": "Where is my courier? Order was dispatched 4 days ago with BlueDart.",
+    "expected_topic": "Order status",
+    "expected_priority": "P3",
+    "expected_sentiment_label": "Neutral"
+  },
+  {
+    "id": "TR-EN-03",
+    "lang": "en",
+    "subject": "Need to cancel order",
+    "message": "Please cancel my order before it ships, I ordered the wrong size by mistake.",
+    "expected_topic": "Cancellation",
+    "expected_priority": "P2",
+    "expected_sentiment_label": "Frustrated"
+  },
+  {
+    "id": "TR-EN-04",
+    "lang": "en",
+    "subject": "Exchange request for chore jacket",
+    "message": "I received my order yesterday. I want to exchange size M for size L in the Indigo Chore Jacket.",
+    "expected_topic": "Returns & Exchanges",
+    "expected_priority": "P3",
+    "expected_sentiment_label": "Neutral"
+  },
+  {
+    "id": "TR-EN-05",
+    "lang": "en",
+    "subject": "Damaged collar seam",
+    "message": "The stitching on the collar tore after one gentle wash. This is unacceptable quality for a premium garment.",
+    "expected_topic": "Warranty",
+    "expected_priority": "P2",
+    "expected_sentiment_label": "Frustrated"
+  },
+  {
+    "id": "TR-EN-06",
+    "lang": "en",
+    "subject": "Sizing query for Merino Crewneck",
+    "message": "Does the Merino Crewneck run slim or regular fit? I am between sizes S and M.",
+    "expected_topic": "Sizing & Fit",
+    "expected_priority": "P3",
+    "expected_sentiment_label": "Neutral"
+  },
+  {
+    "id": "TR-EN-07",
+    "lang": "en",
+    "subject": "Support hours inquiry",
+    "message": "What are your customer support working hours and do you have any physical retail stores in Bengaluru?",
+    "expected_topic": "General",
+    "expected_priority": "P3",
+    "expected_sentiment_label": "Neutral"
+  },
+  {
+    "id": "TR-EN-08",
+    "lang": "en",
+    "subject": "UNAUTHORIZED CHARGE FRAUD",
+    "message": "THIS IS FRAUD! ₹4,950 deducted from my account and no order was created! I am filing a police cyber crime complaint right now!",
+    "expected_topic": "Billing & Refunds",
+    "expected_priority": "P1",
+    "expected_sentiment_label": "Critical"
+  },
+  {
+    "id": "TR-EN-09",
+    "lang": "en",
+    "subject": "Refund delay on returned overshirt",
+    "message": "Where is the refund for my returned overshirt? The courier picked it up 10 days ago and still no payment.",
+    "expected_topic": "Billing & Refunds",
+    "expected_priority": "P2",
+    "expected_sentiment_label": "Frustrated"
+  },
+  {
+    "id": "TR-EN-10",
+    "lang": "en",
+    "subject": "Address update request",
+    "message": "Can I update my delivery address to Mumbai before the order is dispatched?",
+    "expected_topic": "Order status",
+    "expected_priority": "P3",
+    "expected_sentiment_label": "Neutral"
+  },
+  {
+    "id": "TR-EN-11",
+    "lang": "en",
+    "subject": "Loving my new jacket",
+    "message": "I received the package today and absolutely love the quality and feel! Thank you so much for the quick shipping!",
+    "expected_topic": "General",
+    "expected_priority": "P3",
+    "expected_sentiment_label": "Satisfied"
+  },
+  {
+    "id": "TR-EN-12",
+    "lang": "en",
+    "subject": "Color bleeding warranty claim",
+    "message": "The jacket fabric bled color heavily during its first cold wash. I would like to claim replacement under your 100-day warranty.",
+    "expected_topic": "Warranty",
+    "expected_priority": "P2",
+    "expected_sentiment_label": "Frustrated"
+  },
+  {
+    "id": "TR-HI-13",
+    "lang": "hinglish",
+    "subject": "Paisa deduct ho gaya order pending",
+    "message": "Mera account se paisa kat gaya par order confirmation nahi mila. Please refund karo jaldi.",
+    "expected_topic": "Billing & Refunds",
+    "expected_priority": "P2",
+    "expected_sentiment_label": "Critical"
+  },
+  {
+    "id": "TR-HI-14",
+    "lang": "hinglish",
+    "subject": "Order tracking update chahiye",
+    "message": "Bhai mera order #VN-2841 kahan tak pahuncha? Delivery kab hogi normal shipping se?",
+    "expected_topic": "Order status",
+    "expected_priority": "P3",
+    "expected_sentiment_label": "Neutral"
+  },
+  {
+    "id": "TR-HI-15",
+    "lang": "hinglish",
+    "subject": "Order cancel karna hai",
+    "message": "Galti se duplicate order place ho gaya. Please cancel kar do dispatch hone se pehle.",
+    "expected_topic": "Cancellation",
+    "expected_priority": "P2",
+    "expected_sentiment_label": "Frustrated"
+  },
+  {
+    "id": "TR-HI-16",
+    "lang": "hinglish",
+    "subject": "Size chhota pad raha hai",
+    "message": "Kurta bahut tight ho raha hai shoulder se, size XL me exchange karwa do please.",
+    "expected_topic": "Returns & Exchanges",
+    "expected_priority": "P3",
+    "expected_sentiment_label": "Neutral"
+  },
+  {
+    "id": "TR-HI-17",
+    "lang": "hinglish",
+    "subject": "Silai khul gayi",
+    "message": "Pehli baar pehna aur pocket ki silai toot gayi! Bahut ghatiya quality hai Threadora ki.",
+    "expected_topic": "Warranty",
+    "expected_priority": "P2",
+    "expected_sentiment_label": "Frustrated"
+  },
+  {
+    "id": "TR-HI-18",
+    "lang": "hinglish",
+    "subject": "Size recommendation chahiye",
+    "message": "Meri chest 40 inch hai, linen shirt me M size sahi rahega ya L fit aayega?",
+    "expected_topic": "Sizing & Fit",
+    "expected_priority": "P3",
+    "expected_sentiment_label": "Neutral"
+  },
+  {
+    "id": "TR-HI-19",
+    "lang": "hinglish",
+    "subject": "FRAUD CHOR COMPANY",
+    "message": "FRAUD COMPANY! Paise le liye aur 5 din se koi reply nahi de raha, kal consumer court me case karunga!",
+    "expected_topic": "Billing & Refunds",
+    "expected_priority": "P1",
+    "expected_sentiment_label": "Critical"
+  },
+  {
+    "id": "TR-HI-20",
+    "lang": "hinglish",
+    "subject": "Bahut shandar product",
+    "message": "Boht hi badiya fabric hai yaar, bilkul mast fitting aayi hai jacket ki. Shukriya bhai!",
+    "expected_topic": "General",
+    "expected_priority": "P3",
+    "expected_sentiment_label": "Satisfied"
+  }
+]

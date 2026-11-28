@@ -115,8 +115,12 @@ export interface Ticket {
   priority: TicketPriority;
   priorityLabel: 'Urgent' | 'High' | 'Normal';
   status: TicketStatus;
+  slaDueAt?: string;
   slaDueLabel: string;
   assignedTo: string;
+  topicLocked?: boolean;
+  priorityLocked?: boolean;
+  triageSummary?: string;
   sentimentScore: number | null; // 0-100 where lower indicates more urgent emotional distress
   sentimentLabel: SentimentLabel | null;
   sentimentReason: string | null;

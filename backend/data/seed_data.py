@@ -4,6 +4,7 @@ from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from app.database import SessionLocal, init_db
 from app.services.auth_service import hash_password
+from app.services.sla import calculate_sla_due_at
 from app.models.entities import (
     User, Customer, Product, OrderRecord, Ticket, Message,
     AgentTrace, KnowledgeArticle, CompanyPolicy,
@@ -66,6 +67,22 @@ def seed():
                 "id": "USR-AGENT-1",
                 "name": "Ananya R.",
                 "email": "ananya.r@threadora.in",
+                "password": "agent123",
+                "role": "agent",
+                "customer_id": None
+            },
+            {
+                "id": "USR-AGENT-2",
+                "name": "Aakash Verma",
+                "email": "aakash.v@threadora.in",
+                "password": "agent123",
+                "role": "agent",
+                "customer_id": None
+            },
+            {
+                "id": "USR-AGENT-3",
+                "name": "Neha Sharma",
+                "email": "neha.s@threadora.in",
                 "password": "agent123",
                 "role": "agent",
                 "customer_id": None
@@ -183,12 +200,8 @@ def seed():
             priority = t.get("priority", "P3")
             if t.get("status") == "Resolved":
                 sla_due_at = updated_at
-            elif priority == "P1":
-                sla_due_at = now + timedelta(minutes=45)
-            elif priority == "P2":
-                sla_due_at = now + timedelta(hours=2, minutes=14)
             else:
-                sla_due_at = now + timedelta(hours=3, minutes=20)
+                sla_due_at = calculate_sla_due_at(created_at, priority)
 
             db_ticket = Ticket(
                 id=t["id"],

@@ -99,12 +99,18 @@ class Ticket(Base):
     ai_suggested_confidence = Column(Integer, nullable=True)
     ai_grounded_sources = Column(Integer, default=0, nullable=False)
     pending_approval_json = Column(Text, nullable=True)
+    topic_locked = Column(Boolean, default=False, nullable=False)
+    priority_locked = Column(Boolean, default=False, nullable=False)
+    triage_summary = Column(Text, nullable=True)
+    sla_warning_sent = Column(Boolean, default=False, nullable=False)
+    sla_breached_sent = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime, default=utc_now, nullable=False)
     updated_at = Column(DateTime, default=utc_now, nullable=False)
 
     customer = relationship("Customer", back_populates="tickets")
     messages = relationship("Message", back_populates="ticket", cascade="all, delete-orphan", order_by="Message.created_at")
     agent_traces = relationship("AgentTrace", back_populates="ticket", cascade="all, delete-orphan", order_by="AgentTrace.step_number")
+    events = relationship("TicketEvent", back_populates="ticket", cascade="all, delete-orphan", order_by="TicketEvent.created_at")
 
 
 class Message(Base):
@@ -135,6 +141,19 @@ class AgentTrace(Base):
     timestamp = Column(DateTime, default=utc_now, nullable=False)
 
     ticket = relationship("Ticket", back_populates="agent_traces")
+
+
+class TicketEvent(Base):
+    __tablename__ = "ticket_events"
+
+    id = Column(String(64), primary_key=True)
+    ticket_id = Column(String(64), ForeignKey("tickets.id"), nullable=False, index=True)
+    event_type = Column(String(32), nullable=False)  # 'created', 'triaged', 'routed', 'escalated', 'sla_warning', 'sla_breached', 'resolved'
+    reason = Column(Text, nullable=True)
+    actor = Column(String(128), default="system", nullable=False)  # 'system', 'gemini', 'agent'
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+
+    ticket = relationship("Ticket", back_populates="events")
 
 
 class KnowledgeArticle(Base):

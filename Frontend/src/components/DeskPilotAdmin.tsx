@@ -120,6 +120,28 @@ function shortCustomerName(name: string): string {
   return name;
 }
 
+function formatSlaCountdown(status: string, slaDueAt?: string, fallbackLabel?: string): string {
+  if (status === 'Resolved') return 'Resolved';
+  if (!slaDueAt) return fallbackLabel || 'Normal';
+  const target = new Date(slaDueAt).getTime();
+  if (isNaN(target)) return fallbackLabel || 'Normal';
+  const diff = target - Date.now();
+  const totalSec = Math.floor(diff / 1000);
+  if (totalSec < 0) {
+    const pastSec = Math.abs(totalSec);
+    const h = Math.floor(pastSec / 3600);
+    const m = Math.floor((pastSec % 3600) / 60);
+    if (h > 0) return `breached ${h}h ${m}m ago`;
+    if (m > 0) return `breached ${m}m ago`;
+    return 'breached just now';
+  }
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  if (h > 0) return `in ${h}h ${m}m`;
+  if (m > 0) return `in ${m}m`;
+  return 'due now';
+}
+
 export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
   user,
   state,
@@ -156,6 +178,12 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
   const [runningAiId, setRunningAiId] = useState<string | null>(null);
   const [scoringSentimentId, setScoringSentimentId] = useState<string | null>(null);
   const [triagingAll, setTriagingAll] = useState(false);
+  const [slaTick, setSlaTick] = useState(0);
+
+  useEffect(() => {
+    const timer = setInterval(() => setSlaTick((t) => t + 1), 30000);
+    return () => clearInterval(timer);
+  }, []);
   const [editingSuggested, setEditingSuggested] = useState(false);
   const [suggestedDraft, setSuggestedDraft] = useState('');
   const [editingTicketMeta, setEditingTicketMeta] = useState(false);
@@ -252,10 +280,21 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
         (a, b) => (a.sentimentScore ?? 50) - (b.sentimentScore ?? 50)
       );
     }
-    return [...list].sort(
-      (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
-    );
-  }, [filteredTickets, sortMode]);
+    // Default sort: breached first, then least SLA time remaining
+    const now = Date.now();
+    return [...list].sort((a, b) => {
+      const timeA = a.slaDueAt ? new Date(a.slaDueAt).getTime() : now + 86400000;
+      const timeB = b.slaDueAt ? new Date(b.slaDueAt).getTime() : now + 86400000;
+      const diffA = timeA - now;
+      const diffB = timeB - now;
+      const breachedA = diffA < 0;
+      const breachedB = diffB < 0;
+
+      if (breachedA && !breachedB) return -1;
+      if (!breachedA && breachedB) return 1;
+      return diffA - diffB;
+    });
+  }, [filteredTickets, sortMode, slaTick]);
 
   const resolvedTickets = filteredTickets.filter((t) => t.status === 'Resolved');
 
@@ -758,16 +797,21 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
                       <div className="mt-1 text-xs text-zinc-300 line-clamp-1">
                         {t.subject}
                       </div>
-                      <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-zinc-500 truncate">
-                        <span>{t.topic}</span>
-                        {t.humanRequested && (
-                          <>
-                            <span>·</span>
-                            <span className="text-red-400 font-medium">
-                              Human Req
-                            </span>
-                          </>
-                        )}
+                      <div className="mt-1.5 flex items-center justify-between gap-1 text-[11px] text-zinc-500">
+                        <div className="flex items-center gap-1.5 truncate">
+                          <span>{t.topic}</span>
+                          {t.humanRequested && (
+                            <>
+                              <span>·</span>
+                              <span className="text-red-400 font-medium">
+                                Human Req
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        <span className="font-mono text-[10px] text-[#F5B74B] tabular-nums shrink-0">
+                          {formatSlaCountdown(t.status, t.slaDueAt, t.slaDueLabel)}
+                        </span>
                       </div>
                     </button>
                   );
@@ -1375,7 +1419,7 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
                     <div>
                       <div className="text-[10px] text-zinc-500">SLA DUE</div>
                       <div className="mt-0.5 font-medium text-[#F5B74B] tabular-nums">
-                        {activeTicket.slaDueLabel}
+                        {formatSlaCountdown(activeTicket.status, activeTicket.slaDueAt, activeTicket.slaDueLabel)}
                       </div>
                     </div>
                     <div>

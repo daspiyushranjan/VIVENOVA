@@ -272,13 +272,32 @@ Analyze sentiment score (0–100), sentimentLabel ('Critical' | 'Frustrated' | '
   ```
 
 ### 3.11 POST /api/tickets/auto-triage [MVP]
-Auto-triage all open tickets: sets priority (P1/P2/P3), topic, sentiment, and SLA deadline.
+Auto-triage all open tickets: sets priority (P1/P2/P3), topic, sentiment, and SLA deadline with hybrid code-enforced floors. Concurrency limit 3. Skips manually locked fields.
 - **Headers**: `Authorization: Bearer <token>`
 - **Response (200 OK)**:
   ```json
   {
     "processedCount": 3,
     "state": { ...DeskState... }
+  }
+  ```
+
+### 3.12 GET /api/tickets/{id}/events [MVP - Loop 4]
+Retrieve operational event history for a ticket (triage, routing, SLA warnings/breaches, escalations).
+- **Headers**: `Authorization: Bearer <token>` (Admin/Agent only)
+- **Response (200 OK)**:
+  ```json
+  {
+    "events": [
+      {
+        "id": "EVT-01",
+        "ticketId": "VN-3842",
+        "eventType": "triaged",
+        "reason": "Auto-triaged: Priority floor P2 applied due to payment deduction.",
+        "actor": "gemini",
+        "createdAt": "2026-11-28T10:00:00Z"
+      }
+    ]
   }
   ```
 

@@ -1,13 +1,14 @@
+import asyncio
 import uuid
 import json
 import logging
 from datetime import datetime, timezone, timedelta
-from typing import Optional
+from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models.entities import (
-    User, Customer, OrderRecord, Ticket, Message, AgentTrace, AdminNotification, utc_now
+    User, Customer, OrderRecord, Ticket, Message, AgentTrace, AdminNotification, TicketEvent, utc_now
 )
 from app.schemas.api_schemas import (
     CreateTicketRequest, ReplyTicketRequest, UpdateTicketRequest,
@@ -15,10 +16,13 @@ from app.schemas.api_schemas import (
     ApprovalDecisionRequest
 )
 from app.services.state_service import (
-    build_state, serialize_ticket, serialize_message, serialize_notification
+    build_state, serialize_ticket, serialize_message, serialize_notification, serialize_ticket_event
 )
 from app.services.realtime import manager
 from app.services.agent.agent import run_deskpilot_agent
+from app.services.sla import calculate_sla_due_at, recalculate_ticket_sla
+from app.services.triage import evaluate_and_triage_ticket
+from app.services.routing import route_ticket_to_human
 from app.routers.deps import require_auth, require_admin
 
 logger = logging.getLogger("deskpilot.routers.tickets")
@@ -57,13 +61,13 @@ async def create_ticket(
     customer_email = user.email
     customer_id = user.customer_id or f"CUS-{uuid.uuid4().hex[:6].upper()}"
 
-    # Target SLA: 4 hours default for Open tickets
-    sla_due = now + timedelta(hours=4)
+    # Target SLA: 24 hours (P3) default
+    sla_due = calculate_sla_due_at(now, "P3")
 
     ticket = Ticket(
         id=ticket_id,
         subject=payload.subject.strip(),
-        topic=payload.topic.strip() if payload.topic else "General Support",
+        topic=payload.topic.strip() if payload.topic else "General",
         order_id=payload.orderId.strip() if payload.orderId else None,
         customer_id=customer_id,
         customer_name=customer_name,
@@ -72,7 +76,12 @@ async def create_ticket(
         priority_label="Normal",
         status="Open",
         sla_due_at=sla_due,
-        assigned_to="Priya S.",
+        assigned_to="DeskPilot AI",
+        topic_locked=bool(payload.topic and payload.topic.strip()),
+        priority_locked=False,
+        triage_summary=None,
+        sla_warning_sent=False,
+        sla_breached_sent=False,
         sentiment_score=50,
         sentiment_label="Neutral",
         sentiment_reason="Customer opened new support request.",
@@ -98,23 +107,39 @@ async def create_ticket(
         created_at=now
     )
     db.add(first_msg)
+
+    created_evt = TicketEvent(
+        id=f"EVT-{uuid.uuid4().hex[:6].upper()}",
+        ticket_id=ticket_id,
+        event_type="created",
+        reason=f"Customer created ticket: {ticket.subject}",
+        actor="customer",
+        created_at=now
+    )
+    db.add(created_evt)
+
     db.commit()
     db.refresh(ticket)
 
-    serialized_ticket = serialize_ticket(ticket)
     serialized_msg = serialize_message(first_msg)
-
-    # Realtime notification for ticket and message creation
     await manager.broadcast_message_created(ticket_id, serialized_msg)
-    await manager.broadcast_ticket_updated(ticket_id, serialized_ticket)
+
+    # Automatic Triage on ticket creation (failure tolerant)
+    try:
+        cust = db.query(Customer).filter(Customer.id == ticket.customer_id).first()
+        evaluate_and_triage_ticket(ticket, cust, db, trigger="create")
+    except Exception as te:
+        logger.warning(f"Initial triage failed for ticket {ticket.id}: {te}")
 
     # Autonomous Conversation Brain: Trigger agent turn for customer
     try:
         run_deskpilot_agent(ticket_id=ticket.id, db=db)
         db.refresh(ticket)
-        serialized_ticket = serialize_ticket(ticket)
     except Exception as e:
         logger.error(f"Error running agent on new ticket {ticket.id}: {e}", exc_info=True)
+
+    serialized_ticket = serialize_ticket(ticket)
+    await manager.broadcast_ticket_updated(ticket_id, serialized_ticket)
 
     state = build_state(user, db)
 
@@ -187,8 +212,14 @@ async def reply_ticket(
     serialized_msg = serialize_message(new_msg)
     await manager.broadcast_message_created(ticket.id, serialized_msg)
 
-    # If customer replied, trigger autonomous AI response turn
+    # If customer replied, re-evaluate sentiment and trigger autonomous AI response turn
     if role == "customer":
+        try:
+            cust = db.query(Customer).filter(Customer.id == ticket.customer_id).first()
+            evaluate_and_triage_ticket(ticket, cust, db, trigger="customer_reply")
+        except Exception as te:
+            logger.warning(f"Sentiment re-evaluation failed on reply for ticket {ticket.id}: {te}")
+
         try:
             run_deskpilot_agent(ticket_id=ticket.id, db=db)
             db.refresh(ticket)
@@ -220,16 +251,47 @@ async def update_ticket(
     now = utc_now()
     if payload.status is not None:
         ticket.status = payload.status
+        if payload.status == "Resolved":
+            evt = TicketEvent(
+                id=f"EVT-{uuid.uuid4().hex[:6].upper()}",
+                ticket_id=ticket.id,
+                event_type="resolved",
+                reason="Ticket marked resolved by agent",
+                actor=user.name,
+                created_at=now
+            )
+            db.add(evt)
+        elif payload.status in ["Human Requested", "Pending Approval"]:
+            route_ticket_to_human(ticket, db, reason=f"Status set to {payload.status}", actor=user.name)
+
     if payload.priority is not None:
         ticket.priority = payload.priority
-        if payload.priority == "P1":
-            ticket.priority_label = "Urgent"
-        elif payload.priority == "P2":
-            ticket.priority_label = "High"
-        else:
-            ticket.priority_label = "Normal"
+        ticket.priority_locked = True
+        ticket.priority_label = "Urgent" if payload.priority == "P1" else ("High" if payload.priority == "P2" else "Normal")
+        recalculate_ticket_sla(ticket)
+        evt = TicketEvent(
+            id=f"EVT-{uuid.uuid4().hex[:6].upper()}",
+            ticket_id=ticket.id,
+            event_type="triaged",
+            reason=f"Manual priority set to {payload.priority} (locked)",
+            actor=user.name,
+            created_at=now
+        )
+        db.add(evt)
+
     if payload.topic is not None:
         ticket.topic = payload.topic
+        ticket.topic_locked = True
+        evt = TicketEvent(
+            id=f"EVT-{uuid.uuid4().hex[:6].upper()}",
+            ticket_id=ticket.id,
+            event_type="triaged",
+            reason=f"Manual topic set to {payload.topic} (locked)",
+            actor=user.name,
+            created_at=now
+        )
+        db.add(evt)
+
     if payload.aiPausedForHuman is not None:
         ticket.ai_paused_for_human = payload.aiPausedForHuman
     if payload.assignedTo is not None:
@@ -277,10 +339,23 @@ async def request_human(
     ticket.status = "Human Requested"
     ticket.priority = "P1"
     ticket.priority_label = "Urgent"
+    recalculate_ticket_sla(ticket)
     ticket.sentiment_score = min(ticket.sentiment_score if ticket.sentiment_score is not None else 20, 20)
     ticket.sentiment_label = "Critical"
     ticket.sentiment_reason = escalation_text
     ticket.updated_at = now
+
+    route_ticket_to_human(ticket, db, reason=escalation_text, actor="customer")
+
+    evt = TicketEvent(
+        id=f"EVT-{uuid.uuid4().hex[:6].upper()}",
+        ticket_id=ticket.id,
+        event_type="escalated",
+        reason=escalation_text,
+        actor="customer",
+        created_at=now
+    )
+    db.add(evt)
 
     # Add trace
     step_num = len(ticket.agent_traces) + 1 if ticket.agent_traces else 1
@@ -529,7 +604,7 @@ async def approval_decision(
     }
 
 @router.post("/{ticket_id}/analyze-sentiment")
-def analyze_sentiment_stub(
+def analyze_sentiment(
     ticket_id: str,
     user: User = Depends(require_admin),
     db: Session = Depends(get_db)
@@ -538,19 +613,56 @@ def analyze_sentiment_stub(
     if not ticket:
         raise HTTPException(status_code=404, detail="Ticket not found.")
 
+    cust = db.query(Customer).filter(Customer.id == ticket.customer_id).first()
+    evaluate_and_triage_ticket(ticket, cust, db, trigger="manual_sentiment")
+
     return {
         "ticket": serialize_ticket(ticket),
-        "state": build_state(user, db),
-        "agentWarning": "AI triage scheduled for Loop 4"
+        "state": build_state(user, db)
     }
 
 @router.post("/auto-triage")
-def auto_triage_stub(
+async def auto_triage_all_tickets(
     user: User = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
+    """
+    Auto-triage all open or untriaged tickets with concurrency limit 3.
+    Skips locked fields and applies hybrid floors.
+    """
+    tickets = db.query(Ticket).filter(Ticket.status != "Resolved").all()
+    sem = asyncio.Semaphore(3)
+    processed_count = 0
+
+    async def triage_worker(t: Ticket):
+        nonlocal processed_count
+        async with sem:
+            loop = asyncio.get_running_loop()
+            try:
+                await loop.run_in_executor(None, evaluate_and_triage_ticket, t, t.customer, db, "batch_auto_triage")
+                processed_count += 1
+            except Exception as e:
+                logger.error(f"Error triaging ticket {t.id} in batch: {e}")
+
+    if tickets:
+        await asyncio.gather(*(triage_worker(t) for t in tickets), return_exceptions=True)
+
     return {
-        "processedCount": 0,
-        "state": build_state(user, db),
-        "agentWarning": "AI auto-triage scheduled for Loop 4"
+        "processedCount": processed_count,
+        "state": build_state(user, db)
+    }
+
+@router.get("/{ticket_id}/events")
+def get_ticket_events(
+    ticket_id: str,
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db)
+):
+    ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
+    if not ticket:
+        raise HTTPException(status_code=404, detail="Ticket not found.")
+
+    events = db.query(TicketEvent).filter(TicketEvent.ticket_id == ticket_id).order_by(TicketEvent.created_at.asc()).all()
+    return {
+        "events": [serialize_ticket_event(e) for e in events]
     }

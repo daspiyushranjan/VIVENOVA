@@ -29,3 +29,26 @@ def get_db():
 def init_db():
     import app.models  # Ensure all models are imported
     Base.metadata.create_all(bind=engine)
+    
+    # Auto-migrate SQLite missing columns if table already exists
+    if str(engine.url).startswith("sqlite"):
+        try:
+            with engine.connect() as conn:
+                from sqlalchemy import text
+                # Check tickets columns
+                res = conn.execute(text("PRAGMA table_info(tickets)")).fetchall()
+                existing_cols = {row[1] for row in res}
+                cols_to_add = [
+                    ("triage_summary", "TEXT"),
+                    ("topic_locked", "BOOLEAN DEFAULT 0"),
+                    ("priority_locked", "BOOLEAN DEFAULT 0"),
+                    ("sla_warning_sent", "BOOLEAN DEFAULT 0"),
+                    ("sla_breached_sent", "BOOLEAN DEFAULT 0"),
+                ]
+                for col_name, col_type in cols_to_add:
+                    if col_name not in existing_cols:
+                        conn.execute(text(f"ALTER TABLE tickets ADD COLUMN {col_name} {col_type}"))
+                conn.commit()
+        except Exception as e:
+            print(f"Warning during auto-migration: {e}")
+
