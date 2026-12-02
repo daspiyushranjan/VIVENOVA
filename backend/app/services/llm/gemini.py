@@ -145,3 +145,16 @@ class GeminiProvider(LLMProvider):
         ):
             if chunk.text:
                 yield chunk.text
+
+    def generate_agent_content(
+        self,
+        contents: Any,
+        config: Any
+    ) -> Any:
+        self._ensure_client()
+        return self._call_with_retry(
+            self.client.models.generate_content,
+            model=self.model,
+            contents=contents,
+            config=config
+        )

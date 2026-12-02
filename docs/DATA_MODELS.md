@@ -254,7 +254,7 @@ Audit trail of lifecycle and operational transitions on tickets (Loop 4).
 | :--- | :--- | :--- | :--- |
 | `id` | VARCHAR(64) | PRIMARY KEY | e.g. `EVT-3842-1` |
 | `ticket_id` | VARCHAR(64) | FOREIGN KEY (`tickets.id`), NOT NULL, INDEX | Owning ticket |
-| `event_type` | VARCHAR(32) | NOT NULL | `'created'`, `'triaged'`, `'routed'`, `'escalated'`, `'sla_warning'`, `'sla_breached'`, `'resolved'` |
+| `event_type` | VARCHAR(32) | NOT NULL | `'created'`, `'triaged'`, `'routed'`, `'escalated'`, `'takeover'`, `'handback'`, `'sla_warning'`, `'sla_breached'`, `'resolved'` |
 | `reason` | TEXT | NULLABLE | Contextual explanation of transition |
 | `actor` | VARCHAR(128) | NOT NULL, DEFAULT 'system' | Transition trigger (`'system'`, `'gemini'`, `'agent'`) |
 | `created_at` | DATETIME | NOT NULL | Event timestamp |

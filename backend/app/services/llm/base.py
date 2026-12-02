@@ -39,3 +39,11 @@ class LLMProvider(ABC):
     ) -> AsyncIterator[str]:
         """Stream response tokens for real-time chat."""
         pass
+
+    def generate_agent_content(
+        self,
+        contents: Any,
+        config: Any
+    ) -> Any:
+        """Execute one multi-turn agent model step with optional function calling."""
+        raise NotImplementedError("generate_agent_content not implemented for this provider.")

@@ -19,7 +19,8 @@ from app.services.state_service import (
     build_state, serialize_ticket, serialize_message, serialize_notification, serialize_ticket_event
 )
 from app.services.realtime import manager
-from app.services.agent.agent import run_deskpilot_agent
+from app.services.agent.agent import run_deskpilot_agent, run_ticket_ai_async
+from app.services.copilot import generate_suggestion_async
 from app.services.sla import calculate_sla_due_at, recalculate_ticket_sla
 from app.services.triage import evaluate_and_triage_ticket
 from app.services.routing import route_ticket_to_human
@@ -122,7 +123,12 @@ async def create_ticket(
     db.refresh(ticket)
 
     serialized_msg = serialize_message(first_msg)
-    await manager.broadcast_message_created(ticket_id, serialized_msg)
+    await manager.broadcast_message_created(
+        ticket_id,
+        serialized_msg,
+        customer_id=ticket.customer_id,
+        customer_email=ticket.customer_email,
+    )
 
     # Automatic Triage on ticket creation (failure tolerant)
     try:
@@ -131,15 +137,21 @@ async def create_ticket(
     except Exception as te:
         logger.warning(f"Initial triage failed for ticket {ticket.id}: {te}")
 
-    # Autonomous Conversation Brain: Trigger agent turn for customer
+    # Autonomous Conversation Brain or Copilot Suggestion (Review Mode)
     try:
-        run_deskpilot_agent(ticket_id=ticket.id, db=db)
-        db.refresh(ticket)
+        await run_ticket_ai_async(ticket.id)
+        db.expire_all()
+        ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first() or ticket
     except Exception as e:
         logger.error(f"Error running agent on new ticket {ticket.id}: {e}", exc_info=True)
 
     serialized_ticket = serialize_ticket(ticket)
-    await manager.broadcast_ticket_updated(ticket_id, serialized_ticket)
+    await manager.broadcast_ticket_updated(
+        ticket_id,
+        serialized_ticket,
+        customer_id=ticket.customer_id,
+        customer_email=ticket.customer_email,
+    )
 
     state = build_state(user, db)
 
@@ -199,10 +211,17 @@ async def reply_ticket(
 
     ticket.updated_at = now
     if role == "admin":
+        # Clear any pending copilot suggestion when the human agent sends a reply
         ticket.ai_suggested_reply = None
-        if ticket.status == "Open":
+        ticket.ai_suggested_confidence = None
+        ticket.ai_grounded_sources = 0
+        if ticket.status == "Open" and not ticket.ai_paused_for_human and not ticket.human_requested:
             ticket.status = "AI Handled"
     elif role == "customer":
+        # Clear stale suggestion when a newer customer message arrives
+        ticket.ai_suggested_reply = None
+        ticket.ai_suggested_confidence = None
+        ticket.ai_grounded_sources = 0
         if ticket.status == "Resolved":
             ticket.status = "Open"
 
@@ -210,9 +229,14 @@ async def reply_ticket(
     db.refresh(ticket)
 
     serialized_msg = serialize_message(new_msg)
-    await manager.broadcast_message_created(ticket.id, serialized_msg)
+    await manager.broadcast_message_created(
+        ticket.id,
+        serialized_msg,
+        customer_id=ticket.customer_id,
+        customer_email=ticket.customer_email,
+    )
 
-    # If customer replied, re-evaluate sentiment and trigger autonomous AI response turn
+    # If customer replied, re-evaluate sentiment and trigger AI or Copilot suggestion
     if role == "customer":
         try:
             cust = db.query(Customer).filter(Customer.id == ticket.customer_id).first()
@@ -221,13 +245,19 @@ async def reply_ticket(
             logger.warning(f"Sentiment re-evaluation failed on reply for ticket {ticket.id}: {te}")
 
         try:
-            run_deskpilot_agent(ticket_id=ticket.id, db=db)
-            db.refresh(ticket)
+            await run_ticket_ai_async(ticket.id)
+            db.expire_all()
+            ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first() or ticket
         except Exception as e:
             logger.error(f"Error running agent on reply for ticket {ticket.id}: {e}", exc_info=True)
 
     serialized_ticket = serialize_ticket(ticket)
-    await manager.broadcast_ticket_updated(ticket.id, serialized_ticket)
+    await manager.broadcast_ticket_updated(
+        ticket.id,
+        serialized_ticket,
+        customer_id=ticket.customer_id,
+        customer_email=ticket.customer_email,
+    )
 
     state = build_state(user, db)
 
@@ -293,7 +323,33 @@ async def update_ticket(
         db.add(evt)
 
     if payload.aiPausedForHuman is not None:
-        ticket.ai_paused_for_human = payload.aiPausedForHuman
+        if payload.aiPausedForHuman is True:
+            ticket.ai_paused_for_human = True
+            if payload.assignedTo is None:
+                ticket.assigned_to = user.name
+            db.add(TicketEvent(
+                id=f"EVT-{uuid.uuid4().hex[:6].upper()}",
+                ticket_id=ticket.id,
+                event_type="takeover",
+                reason=f"Human takeover by {user.name}; automated AI replies paused.",
+                actor=user.name,
+                created_at=now
+            ))
+        else:
+            ticket.ai_paused_for_human = False
+            ticket.human_requested = False
+            if ticket.status == "Human Requested" and payload.status is None:
+                ticket.status = "Open"
+            # Preserve current assigned_to on handback unless explicitly changed
+            db.add(TicketEvent(
+                id=f"EVT-{uuid.uuid4().hex[:6].upper()}",
+                ticket_id=ticket.id,
+                event_type="handback",
+                reason=f"Handed back to DeskPilot AI by {user.name}; assignment retained ({ticket.assigned_to}).",
+                actor=user.name,
+                created_at=now
+            ))
+
     if payload.assignedTo is not None:
         ticket.assigned_to = payload.assignedTo
 
@@ -304,7 +360,12 @@ async def update_ticket(
     serialized_ticket = serialize_ticket(ticket)
     state = build_state(user, db)
 
-    await manager.broadcast_ticket_updated(ticket.id, serialized_ticket)
+    await manager.broadcast_ticket_updated(
+        ticket.id,
+        serialized_ticket,
+        customer_id=ticket.customer_id,
+        customer_email=ticket.customer_email,
+    )
 
     return {
         "ticket": serialized_ticket,
@@ -400,14 +461,33 @@ async def request_human(
     db.commit()
     db.refresh(ticket)
 
-    serialized_ticket = serialize_ticket(ticket)
     serialized_msg = serialize_message(bot_msg)
     serialized_notif = serialize_notification(notif)
-    state = build_state(user, db)
 
-    await manager.broadcast_message_created(ticket.id, serialized_msg)
-    await manager.broadcast_ticket_updated(ticket.id, serialized_ticket)
+    await manager.broadcast_message_created(
+        ticket.id,
+        serialized_msg,
+        customer_id=ticket.customer_id,
+        customer_email=ticket.customer_email,
+    )
     await manager.broadcast_urgent_notification(serialized_notif)
+
+    # Trigger 2(c): Generate copilot suggestion immediately on escalation to human
+    try:
+        await generate_suggestion_async(ticket.id, broadcast=True)
+        db.expire_all()
+        ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first() or ticket
+    except Exception as ce:
+        logger.warning(f"Copilot suggestion on escalation failed for {ticket.id}: {ce}")
+
+    serialized_ticket = serialize_ticket(ticket)
+    await manager.broadcast_ticket_updated(
+        ticket.id,
+        serialized_ticket,
+        customer_id=ticket.customer_id,
+        customer_email=ticket.customer_email,
+    )
+    state = build_state(user, db)
 
     return {
         "ticket": serialized_ticket,
@@ -415,7 +495,7 @@ async def request_human(
     }
 
 @router.post("/{ticket_id}/run-ai")
-def run_ai(
+async def run_ai(
     ticket_id: str,
     payload: RunAiRequest,
     user: User = Depends(require_admin),
@@ -433,7 +513,9 @@ def run_ai(
     }
 
     try:
-        updated_ticket = run_deskpilot_agent(ticket_id, options=options, db=db)
+        updated_ticket = await run_ticket_ai_async(ticket_id, options=options)
+        db.expire_all()
+        updated_ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first() or ticket
     except Exception as e:
         logger.error(f"Error in run_ai on ticket {ticket_id}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"AI agent error: {str(e)}")
@@ -455,7 +537,11 @@ async def approve_suggested(
     if not ticket:
         raise HTTPException(status_code=404, detail="Ticket not found.")
 
-    body_to_send = (payload.editedBody or ticket.ai_suggested_reply or "").strip()
+    if payload.editedBody is not None:
+        body_to_send = payload.editedBody.strip()
+    else:
+        body_to_send = (ticket.ai_suggested_reply or "").strip()
+
     if not body_to_send:
         raise HTTPException(status_code=400, detail="No reply text to send.")
 
@@ -463,16 +549,18 @@ async def approve_suggested(
     new_msg = Message(
         id=f"MSG-{uuid.uuid4().hex[:6].upper()}",
         ticket_id=ticket.id,
-        role="gemini_agent",
-        author_name=f"{user.name} (Approved)",
+        role="admin",
+        author_name=user.name,
         body=body_to_send,
         tool_chips_json=None,
         created_at=now
     )
     db.add(new_msg)
     ticket.ai_suggested_reply = None
+    ticket.ai_suggested_confidence = None
+    ticket.ai_grounded_sources = 0
     ticket.updated_at = now
-    if ticket.status == "Open":
+    if ticket.status == "Open" and not ticket.ai_paused_for_human and not ticket.human_requested:
         ticket.status = "AI Handled"
     db.commit()
     db.refresh(ticket)
@@ -481,8 +569,18 @@ async def approve_suggested(
     serialized_msg = serialize_message(new_msg)
     state = build_state(user, db)
 
-    await manager.broadcast_message_created(ticket.id, serialized_msg)
-    await manager.broadcast_ticket_updated(ticket.id, serialized_ticket)
+    await manager.broadcast_message_created(
+        ticket.id,
+        serialized_msg,
+        customer_id=ticket.customer_id,
+        customer_email=ticket.customer_email,
+    )
+    await manager.broadcast_ticket_updated(
+        ticket.id,
+        serialized_ticket,
+        customer_id=ticket.customer_id,
+        customer_email=ticket.customer_email,
+    )
 
     return {
         "ticket": serialized_ticket,
@@ -564,8 +662,18 @@ async def approval_decision(
         serialized_msg = serialize_message(approval_msg)
         serialized_ticket = serialize_ticket(ticket)
 
-        await manager.broadcast_message_created(ticket.id, serialized_msg)
-        await manager.broadcast_ticket_updated(ticket.id, serialized_ticket)
+        await manager.broadcast_message_created(
+            ticket.id,
+            serialized_msg,
+            customer_id=ticket.customer_id,
+            customer_email=ticket.customer_email,
+        )
+        await manager.broadcast_ticket_updated(
+            ticket.id,
+            serialized_ticket,
+            customer_id=ticket.customer_id,
+            customer_email=ticket.customer_email,
+        )
 
     elif decision == "decline":
         order_id = approval.get("orderId")
@@ -591,8 +699,18 @@ async def approval_decision(
         serialized_msg = serialize_message(decline_msg)
         serialized_ticket = serialize_ticket(ticket)
 
-        await manager.broadcast_message_created(ticket.id, serialized_msg)
-        await manager.broadcast_ticket_updated(ticket.id, serialized_ticket)
+        await manager.broadcast_message_created(
+            ticket.id,
+            serialized_msg,
+            customer_id=ticket.customer_id,
+            customer_email=ticket.customer_email,
+        )
+        await manager.broadcast_ticket_updated(
+            ticket.id,
+            serialized_ticket,
+            customer_id=ticket.customer_id,
+            customer_email=ticket.customer_email,
+        )
 
     else:
         raise HTTPException(status_code=400, detail="Invalid decision value. Must be 'approve' or 'decline'.")

@@ -8,6 +8,14 @@ from app.models.entities import (
     AdminNotification, AgentPolicyConfig, TicketEvent
 )
 
+def _iso_utc(dt: datetime | None) -> str:
+    if not dt:
+        return ""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.isoformat()
+
+
 def compute_sla_label(status: str, sla_due_at: datetime, now_dt: datetime = None) -> str:
     if status == "Resolved":
         return "Resolved"
@@ -86,7 +94,7 @@ def serialize_order(o: OrderRecord) -> Dict[str, Any]:
         "paymentStatus": o.payment_status,
         "orderStatus": o.order_status,
         "trackingCode": o.tracking_code,
-        "placedAt": o.placed_at.isoformat() if o.placed_at else "",
+        "placedAt": _iso_utc(o.placed_at),
         "refundedInr": o.refunded_inr,
         "refundReason": o.refund_reason
     }
@@ -103,7 +111,7 @@ def serialize_message(m: Message) -> Dict[str, Any]:
         "role": m.role,
         "authorName": m.author_name,
         "body": m.body,
-        "createdAt": m.created_at.isoformat() if m.created_at else "",
+        "createdAt": _iso_utc(m.created_at),
         "toolChips": tool_chips
     }
 
@@ -128,7 +136,7 @@ def serialize_agent_trace(t: AgentTrace) -> Dict[str, Any]:
         "result": res,
         "status": t.status,
         "durationMs": t.duration_ms,
-        "timestamp": t.timestamp.isoformat() if t.timestamp else ""
+        "timestamp": _iso_utc(t.timestamp)
     }
 
 def serialize_ticket(t: Ticket) -> Dict[str, Any]:
@@ -153,7 +161,7 @@ def serialize_ticket(t: Ticket) -> Dict[str, Any]:
         "priority": t.priority,
         "priorityLabel": t.priority_label,
         "status": t.status,
-        "slaDueAt": t.sla_due_at.isoformat() if t.sla_due_at else None,
+        "slaDueAt": _iso_utc(t.sla_due_at) if t.sla_due_at else None,
         "slaDueLabel": compute_sla_label(t.status, t.sla_due_at),
         "assignedTo": t.assigned_to,
         "topicLocked": bool(t.topic_locked),
@@ -169,8 +177,8 @@ def serialize_ticket(t: Ticket) -> Dict[str, Any]:
         "aiSuggestedConfidence": t.ai_suggested_confidence,
         "aiGroundedSources": t.ai_grounded_sources,
         "pendingApproval": pending_approval,
-        "createdAt": t.created_at.isoformat() if t.created_at else "",
-        "updatedAt": t.updated_at.isoformat() if t.updated_at else "",
+        "createdAt": _iso_utc(t.created_at),
+        "updatedAt": _iso_utc(t.updated_at),
         "messages": messages,
         "agentTrace": agent_trace
     }
@@ -182,7 +190,7 @@ def serialize_ticket_event(e: TicketEvent) -> Dict[str, Any]:
         "eventType": e.event_type,
         "reason": e.reason,
         "actor": e.actor,
-        "createdAt": e.created_at.isoformat() if e.created_at else ""
+        "createdAt": _iso_utc(e.created_at)
     }
 
 def serialize_knowledge_article(k: KnowledgeArticle) -> Dict[str, Any]:
@@ -196,7 +204,7 @@ def serialize_knowledge_article(k: KnowledgeArticle) -> Dict[str, Any]:
         "pdfFileName": k.pdf_file_name,
         "pdfStoredFile": k.pdf_stored_path,
         "pdfSizeBytes": k.pdf_size_bytes,
-        "updatedAt": k.updated_at.isoformat() if k.updated_at else ""
+        "updatedAt": _iso_utc(k.updated_at)
     }
 
 def serialize_company_policy(p: CompanyPolicy) -> Dict[str, Any]:
@@ -206,7 +214,7 @@ def serialize_company_policy(p: CompanyPolicy) -> Dict[str, Any]:
         "summary": p.summary,
         "content": p.content,
         "enabledForAutomation": p.enabled_for_automation,
-        "updatedAt": p.updated_at.isoformat() if p.updated_at else ""
+        "updatedAt": _iso_utc(p.updated_at)
     }
 
 def serialize_notification(n: AdminNotification) -> Dict[str, Any]:
@@ -219,7 +227,7 @@ def serialize_notification(n: AdminNotification) -> Dict[str, Any]:
         "reason": n.reason,
         "sentimentScore": n.sentiment_score,
         "read": n.read,
-        "createdAt": n.created_at.isoformat() if n.created_at else ""
+        "createdAt": _iso_utc(n.created_at)
     }
 
 def serialize_policy_config(cfg: AgentPolicyConfig | None) -> Dict[str, Any]:

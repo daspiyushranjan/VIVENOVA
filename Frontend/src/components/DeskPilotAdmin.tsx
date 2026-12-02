@@ -348,9 +348,12 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
     setSendingReply(true);
     setAdminError(null);
     try {
+      const hasCustomDraft =
+        editingSuggested ||
+        suggestedDraft.trim() !== (activeTicket.aiSuggestedReply ?? '').trim();
       await onApproveSuggested(
         activeTicket.id,
-        editingSuggested ? suggestedDraft : undefined
+        hasCustomDraft ? suggestedDraft : undefined
       );
       setEditingSuggested(false);
     } catch (err) {
@@ -1103,6 +1106,27 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
+                    {activeTicket.status !== 'Resolved' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateTicket(activeTicket.id, {
+                            aiPausedForHuman: !activeTicket.aiPausedForHuman,
+                          })
+                        }
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium border rounded-lg transition-colors whitespace-nowrap ${
+                          activeTicket.aiPausedForHuman
+                            ? 'text-amber-300 bg-amber-500/10 hover:bg-amber-500/20 border-amber-500/30'
+                            : 'text-zinc-200 bg-[#1D1F24] hover:bg-[#252830] border-white/[0.1]'
+                        }`}
+                      >
+                        <span>
+                          {activeTicket.aiPausedForHuman
+                            ? 'Hand back to AI'
+                            : 'Take over'}
+                        </span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() =>
@@ -1177,7 +1201,7 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
                                   : 'bg-[#1E2025] border border-white/[0.08] font-serif italic text-[#F5B74B]'
                               }`}
                             >
-                              {msg.role === 'admin' ? 'PS' : 'd'}
+                              {msg.role === 'admin' ? getInitials(msg.authorName) : 'd'}
                             </div>
                           )}
 
@@ -1545,7 +1569,7 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
                       />
                     ) : (
                       <p className="text-xs text-zinc-200 leading-relaxed">
-                        {activeTicket.aiSuggestedReply}
+                        {suggestedDraft || activeTicket.aiSuggestedReply}
                       </p>
                     )}
 

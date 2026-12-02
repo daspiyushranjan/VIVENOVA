@@ -26,6 +26,7 @@ export default function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'website' | 'admin'>('website');
   const [loginModalOpen, setLoginModalOpen] = useState(false);
+  const [wsConnected, setWsConnected] = useState(false);
 
   const authHeaders = useCallback(
     (extra?: Record<string, string>): Record<string, string> => {
@@ -88,31 +89,74 @@ export default function App() {
   }, [fetchState]);
 
   useEffect(() => {
-    if (user?.role !== 'admin') return;
+    if (!token || !user) return;
+    const pollIntervalMs = wsConnected ? 30000 : 5000;
     const timer = window.setInterval(() => {
       void refreshStateQuietly();
-    }, 5000);
+    }, pollIntervalMs);
     return () => window.clearInterval(timer);
-  }, [user?.role, refreshStateQuietly]);
+  }, [token, user, wsConnected, refreshStateQuietly]);
 
   useEffect(() => {
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws${
-      token ? `?token=${encodeURIComponent(token)}` : ''
-    }`;
-    let ws: WebSocket | null = null;
-
-    try {
-      ws = new WebSocket(wsUrl);
-      ws.onmessage = () => {
-        void refreshStateQuietly();
-      };
-    } catch {
-      // Fallback to polling
+    if (!token) {
+      setWsConnected(false);
+      return;
     }
 
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${protocol}//${window.location.host}/ws?token=${encodeURIComponent(token)}`;
+    let ws: WebSocket | null = null;
+    let cancelled = false;
+    let reconnectAttempt = 0;
+    let reconnectTimer: number | undefined;
+    let debounceTimer: number | undefined;
+
+    const scheduleRefresh = () => {
+      if (debounceTimer !== undefined) {
+        window.clearTimeout(debounceTimer);
+      }
+      debounceTimer = window.setTimeout(() => {
+        void refreshStateQuietly();
+      }, 300);
+    };
+
+    const connect = () => {
+      if (cancelled) return;
+      try {
+        ws = new WebSocket(wsUrl);
+        ws.onopen = () => {
+          if (cancelled) return;
+          setWsConnected(true);
+          reconnectAttempt = 0;
+        };
+        ws.onmessage = (evt) => {
+          if (cancelled || evt.data === 'pong') return;
+          scheduleRefresh();
+        };
+        ws.onclose = () => {
+          setWsConnected(false);
+          if (cancelled) return;
+          const delay = Math.min(30000, 1000 * Math.pow(2, reconnectAttempt));
+          reconnectAttempt += 1;
+          reconnectTimer = window.setTimeout(connect, delay);
+        };
+        ws.onerror = () => {
+          ws?.close();
+        };
+      } catch {
+        setWsConnected(false);
+      }
+    };
+
+    connect();
+
     return () => {
+      cancelled = true;
+      setWsConnected(false);
+      if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
+      if (debounceTimer !== undefined) window.clearTimeout(debounceTimer);
       if (ws) {
+        ws.onclose = null;
         ws.close();
       }
     };

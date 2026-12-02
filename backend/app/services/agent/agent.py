@@ -13,28 +13,16 @@ from app.models.entities import (
     AdminNotification, AgentPolicyConfig, utc_now
 )
 from app.services.llm.factory import get_llm_provider
-from app.services.state_service import serialize_ticket, serialize_message
-from app.services.realtime import manager
+from app.services.state_service import serialize_ticket, serialize_message, serialize_notification
+from app.services.realtime import manager, safe_broadcast
+from app.services.copilot import generate_suggestion, generate_suggestion_async
+from app.services.agent.locks import get_ticket_lock
 from app.services.agent.declarations import GEMINI_TOOLS
 from app.services.agent.tools import ToolContext, execute_d2c_tool
 from app.services.agent.prompts import build_system_instruction, build_user_context_prompt
 
 logger = logging.getLogger("deskpilot.agent")
 
-def safe_broadcast(coro):
-    """Safely dispatches async WebSocket broadcasts whether in or out of an active event loop."""
-    try:
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
-
-        if loop and loop.is_running():
-            asyncio.create_task(coro)
-        else:
-            asyncio.run(coro)
-    except Exception as e:
-        logger.warning(f"WebSocket broadcast skipped: {e}")
 
 def run_deskpilot_agent(
     ticket_id: str,
@@ -43,7 +31,7 @@ def run_deskpilot_agent(
 ) -> Ticket:
     """
     Executes the autonomous DeskPilot agent turn on a ticket with manual tool calling,
-    guardrails, trace logging, error recovery, and WebSocket notifications.
+    guardrails, trace logging, race-safety re-checks, error recovery, and WebSocket events.
     """
     options = options or {}
     close_db = False
@@ -51,17 +39,17 @@ def run_deskpilot_agent(
         db = SessionLocal()
         close_db = True
 
+    force_send = options.get("forceSend") is True
+    draft_only = options.get("draftOnly") is True
+
+    ticket: Optional[Ticket] = None
+    typing_started = False
+
     try:
         ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
         if not ticket:
             raise ValueError(f"Ticket {ticket_id} not found.")
 
-        # Guardrail: If paused for human, do NOT call AI
-        if ticket.ai_paused_for_human and not options.get("forceSend"):
-            logger.info(f"Ticket {ticket_id} is paused for human specialist. Skipping automated run.")
-            return ticket
-
-        customer = db.query(Customer).filter(Customer.id == ticket.customer_id).first()
         policy_config = db.query(AgentPolicyConfig).filter(AgentPolicyConfig.id == 1).first()
         if not policy_config:
             policy_config = AgentPolicyConfig(
@@ -73,6 +61,26 @@ def run_deskpilot_agent(
                 escalation_rules="Escalate on repeat dissatisfaction or amounts > limit."
             )
 
+        # Draft-only or Review Mode without forceSend -> Copilot suggestion only (never auto-send)
+        if draft_only or (not force_send and not policy_config.auto_deploy_enabled):
+            generate_suggestion(ticket, db=db, broadcast=True)
+            db.refresh(ticket)
+            return ticket
+
+        # Guardrail: If paused for human, make ZERO agent model calls
+        if ticket.ai_paused_for_human and not force_send:
+            logger.info(f"Ticket {ticket_id} is paused for human specialist. Skipping agent model run.")
+            return ticket
+
+        safe_broadcast(manager.broadcast_ticket_ai_typing(
+            ticket.id,
+            True,
+            customer_id=ticket.customer_id,
+            customer_email=ticket.customer_email,
+        ))
+        typing_started = True
+
+        customer = db.query(Customer).filter(Customer.id == ticket.customer_id).first()
         orders = db.query(OrderRecord).filter(OrderRecord.customer_id == ticket.customer_id).all()
         messages = ticket.messages
 
@@ -86,8 +94,6 @@ def run_deskpilot_agent(
         )
 
         llm = get_llm_provider()
-        llm._ensure_client()
-
         system_instruction = build_system_instruction(db, policy_config)
         user_prompt = build_user_context_prompt(ticket, customer, orders, messages)
 
@@ -98,13 +104,11 @@ def run_deskpilot_agent(
             )
         ]
 
-        # Thinking config if supported
         gen_config_kwargs = {
             "system_instruction": system_instruction,
             "tools": GEMINI_TOOLS,
             "automatic_function_calling": types.AutomaticFunctionCallingConfig(disable=True)
         }
-
         config = types.GenerateContentConfig(**gen_config_kwargs)
 
         step_num = len(ticket.agent_traces) if ticket.agent_traces else 0
@@ -112,28 +116,33 @@ def run_deskpilot_agent(
         chips_this_run: List[Dict[str, str]] = []
         sources_count = 0
 
-        # Attempt turn with retry once on LLM failure
         max_attempts = 2
         for attempt in range(max_attempts):
             try:
                 start_loop_time = time.time()
                 timeout_seconds = 30.0
 
-                for turn in range(6):  # Max 6 tool iterations per turn
+                for turn in range(6):
                     if time.time() - start_loop_time > timeout_seconds:
                         logger.warning(f"Agent turn hit 30s timeout on ticket {ticket_id}")
                         break
 
-                    response = llm._call_with_retry(
-                        llm.client.models.generate_content,
-                        model=llm.model,
-                        contents=contents,
-                        config=config
-                    )
+                    try:
+                        response = llm.generate_agent_content(
+                            contents=contents,
+                            config=config
+                        )
+                    except NotImplementedError:
+                        # Fallback for simplified test FakeLLMProviders implementing generate_chat
+                        final_reply = (llm.generate_chat(
+                            messages=[{"role": "user", "content": user_prompt}],
+                            system_instruction=system_instruction,
+                        ) or "").strip()
+                        break
 
-                    candidate = response.candidates[0] if response.candidates else None
+                    candidate = response.candidates[0] if getattr(response, "candidates", None) else None
                     candidate_content = candidate.content if candidate else None
-                    function_calls = response.function_calls
+                    function_calls = getattr(response, "function_calls", None)
 
                     if function_calls:
                         if candidate_content:
@@ -166,8 +175,7 @@ def run_deskpilot_agent(
                         contents.append(types.Content(role="user", parts=response_parts))
                         continue
 
-                    # No more tool calls; retrieve final text
-                    final_reply = (response.text or "").strip()
+                    final_reply = (getattr(response, "text", None) or "").strip()
                     break
 
                 break  # Successful execution
@@ -175,7 +183,6 @@ def run_deskpilot_agent(
             except Exception as e:
                 logger.warning(f"LLM call attempt {attempt+1}/{max_attempts} failed for ticket {ticket_id}: {e}")
                 if attempt == max_attempts - 1:
-                    # Final fallback: Do not crash!
                     logger.error(f"Agent failed after {max_attempts} attempts. Falling back gracefully.")
                     final_reply = (
                         "Thank you for contacting Threadora. Our autonomous assistant encountered a brief system delay, "
@@ -187,6 +194,7 @@ def run_deskpilot_agent(
                     ticket.status = "Human Requested"
                     ticket.priority = "P1"
                     ticket.priority_label = "Urgent"
+                    context.escalated_by_tool = True
 
                     notif = AdminNotification(
                         id=f"NOTIF-{uuid.uuid4().hex[:6].upper()}",
@@ -200,6 +208,20 @@ def run_deskpilot_agent(
                     )
                     db.add(notif)
                     db.commit()
+                    safe_broadcast(manager.broadcast_urgent_notification(serialize_notification(notif)))
+
+        # Race Safety: Re-check paused flag from committed DB right before saving or sending!
+        if not force_send and not context.escalated_by_tool:
+            check_db = SessionLocal()
+            try:
+                fresh = check_db.query(Ticket).filter(Ticket.id == ticket_id).first()
+                if fresh and fresh.ai_paused_for_human:
+                    logger.info(f"Race safety: discarding in-flight AI reply for {ticket_id} because human agent took over mid-run.")
+                    db.rollback()
+                    db.expire_all()
+                    return db.query(Ticket).filter(Ticket.id == ticket_id).first() or ticket
+            finally:
+                check_db.close()
 
         if not final_reply:
             final_reply = (
@@ -209,22 +231,6 @@ def run_deskpilot_agent(
 
         now = utc_now()
         ticket.updated_at = now
-
-        force_send = options.get("forceSend") is True
-        draft_only = options.get("draftOnly") is True
-        should_auto_send = force_send or (not draft_only and policy_config.auto_deploy_enabled and not ticket.ai_paused_for_human)
-
-        if not should_auto_send:
-            # Review mode or draft mode: Store as suggested reply
-            ticket.ai_suggested_reply = final_reply
-            ticket.ai_suggested_confidence = 94
-            ticket.ai_grounded_sources = max(1, sources_count)
-            db.commit()
-            db.refresh(ticket)
-            safe_broadcast(manager.broadcast_ticket_updated(ticket.id, serialize_ticket(ticket)))
-            return ticket
-
-        # Autonomous mode: Send message to customer
         ticket.ai_suggested_reply = None
         if not ticket.human_requested and not ticket.pending_approval_json:
             ticket.status = "AI Handled"
@@ -244,11 +250,72 @@ def run_deskpilot_agent(
         db.refresh(ticket)
 
         # Broadcast live updates
-        safe_broadcast(manager.broadcast_message_created(ticket.id, serialize_message(agent_msg)))
-        safe_broadcast(manager.broadcast_ticket_updated(ticket.id, serialize_ticket(ticket)))
+        safe_broadcast(manager.broadcast_message_created(
+            ticket.id,
+            serialize_message(agent_msg),
+            customer_id=ticket.customer_id,
+            customer_email=ticket.customer_email,
+        ))
+        safe_broadcast(manager.broadcast_ticket_updated(
+            ticket.id,
+            serialize_ticket(ticket),
+            customer_id=ticket.customer_id,
+            customer_email=ticket.customer_email,
+        ))
+
+        # If escalated by tool during this run, draft a copilot suggestion for the human specialist
+        if context.escalated_by_tool:
+            generate_suggestion(ticket, db=db, broadcast=True)
+            db.refresh(ticket)
 
         return ticket
 
     finally:
+        if typing_started and ticket is not None:
+            safe_broadcast(manager.broadcast_ticket_ai_typing(
+                ticket.id,
+                False,
+                customer_id=ticket.customer_id,
+                customer_email=ticket.customer_email,
+            ))
         if close_db:
             db.close()
+
+
+async def run_ticket_ai_async(
+    ticket_id: str,
+    options: Optional[Dict[str, Any]] = None,
+) -> Optional[Ticket]:
+    """
+    Async per-ticket locked entrypoint used by FastAPI handlers.
+    Serializes concurrent AI/copilot turns per ticket and keeps the event loop non-blocking
+    so concurrent takeover PATCHes can commit mid-flight.
+    """
+    options = options or {}
+    force_send = options.get("forceSend") is True
+    draft_only = options.get("draftOnly") is True
+
+    async with get_ticket_lock(ticket_id):
+        # Check current state cleanly before deciding whether to run agent or copilot
+        check_db = SessionLocal()
+        try:
+            t = check_db.query(Ticket).filter(Ticket.id == ticket_id).first()
+            if not t:
+                return None
+            cfg = check_db.query(AgentPolicyConfig).filter(AgentPolicyConfig.id == 1).first()
+            auto_deploy = cfg.auto_deploy_enabled if cfg else True
+            is_paused = bool(t.ai_paused_for_human)
+        finally:
+            check_db.close()
+
+        if draft_only or (not force_send and (is_paused or not auto_deploy)):
+            # Paused for human or Review Mode -> zero agent model calls; generate copilot suggestion
+            await generate_suggestion_async(ticket_id, broadcast=True)
+        else:
+            await asyncio.to_thread(run_deskpilot_agent, ticket_id, options, None)
+
+        res_db = SessionLocal()
+        try:
+            return res_db.query(Ticket).filter(Ticket.id == ticket_id).first()
+        finally:
+            res_db.close()

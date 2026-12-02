@@ -128,11 +128,30 @@
     - Sentiment Label Accuracy: 15/20 (75.0%) [Target: >= 75%]
   - [x] Automated Tests: 48/48 pytest tests passing green in `backend/tests/` (including 16 new triage, SLA, and routing tests)
 
-- [ ] **Loop 5: Agent Console & Realtime Copilot**
-  - [ ] AI Suggested Reply drafting with confidence scoring
-  - [ ] 1-click "Approve & send" and reply editing
-  - [ ] Live human takeover and handback controls
-  - [ ] Realtime message streaming without page refresh
+- [x] **Loop 5: Agent Console & Realtime Copilot**
+  - [x] Copilot Suggestion Engine (`backend/app/services/copilot.py`):
+    - `generate_suggestion` drafts grounded replies FOR the human agent using ChromaDB policy retrieval, strictly isolated customer/order records, brand voice, and English/Hinglish language mirroring; saves `aiSuggestedReply`, `aiSuggestedConfidence`, and `aiGroundedSources` without ever auto-sending
+    - Triggers: review mode (`auto_deploy_enabled=false`), paused for human (`ai_paused_for_human=true`), ticket escalation (`request-human` / escalation tool), and explicit regenerate (`POST /api/tickets/{id}/run-ai` with `mode="draft"`)
+    - Clears suggestions on admin reply/approval or newer customer message arrival; generation failures log cleanly without blocking ticket workflows
+  - [x] Approve, Edit & Send (`POST /api/tickets/{id}/approve-suggested`):
+    - Rejects empty/whitespace bodies with HTTP 400; sends edited or saved suggestion as `role="admin"` with real acting agent's `user.name`; clears suggestion fields and broadcasts `message.created` + `ticket.updated`
+    - Fixed `DeskPilotAdmin.tsx` preview/edit handling so edited copilot drafts persist smoothly before `Approve & send`
+  - [x] Takeover, Handback & Race Safety (`backend/app/services/agent/locks.py`, `agent.py`, `tickets.py`):
+    - `PATCH /api/tickets/{id}` with `aiPausedForHuman=true` pauses automated AI replies, assigns ticket to acting agent, and records `takeover` `TicketEvent`
+    - `PATCH /api/tickets/{id}` with `aiPausedForHuman=false` resumes AI on the next customer message while preserving current agent assignment, and records `handback` `TicketEvent`
+    - Per-ticket `asyncio.Lock` + committed-DB re-check right before saving/sending discards in-flight AI replies if human takeover occurs mid-run
+    - Added `Take over` / `Hand back to AI` control in `DeskPilotAdmin.tsx` conversation header matching existing button styling
+    - Skipped adding UI system/notice message type and "AI resolution today" stat widget because neither exists in the Google AI Studio frontend (per Loop 5 scope & `AGENTS.md`)
+  - [x] WebSocket Hardening & Frontend Realtime Sync (`websocket.py`, `realtime.py`, `App.tsx`, `state_service.py`):
+    - Rejects missing/invalid JWT tokens on `/ws` connect (close code `4001`)
+    - Audience-scoped broadcasts: customers only receive events for their own tickets; `ticket.ai_suggested` and `notification.urgent` are restricted to admin/agent connections; emits `ticket.ai_typing` around agent/copilot runs
+    - Fixed UTC timezone serialization (`_iso_utc`) in `state_service.py` so browser SLA countdowns compute accurately across local timezones
+    - `App.tsx`: 300ms debounced `refreshStateQuietly()`, exponential backoff WS reconnect, dynamic polling fallback (30s while WS connected, 5s when disconnected); preserves selected ticket and half-typed reply box text
+  - [x] Console Evaluation Suite (`backend/app/scripts/eval_console.py` & `npm run eval:console`):
+    - 6/6 real-model Gemini scenarios passed (escalation+draft, edit+approve with real agent name, takeover silence+draft, handback resume+assignment kept, review mode no-send, Hinglish draft mirroring)
+  - [x] Live Two-Session Browser Verification (`http://localhost:3000`):
+    - Verified live across two isolated sessions (Customer Rohan Mehta & Admin Priya S.) without page refresh: customer message delivery, half-typed draft survival, selected ticket preservation, admin reply delivery, takeover silencing AI, edited `Approve & send`, escalation alert incrementing Notification Bell (`10` -> `11`), and drawer Dismiss decrementing count (`11` -> `10`)
+  - [x] Automated Tests: 57/57 pytest tests passing green in `backend/tests/` (including 9 new Loop 5 tests with `FakeLLMProvider`)
 
 - [ ] **Loop 6: Polish & Demo Verification**
   - [ ] End-to-end user journey verification (storefront customer -> AI triage -> agent takeover)

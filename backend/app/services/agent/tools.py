@@ -13,8 +13,8 @@ from app.models.entities import (
     Ticket, Customer, OrderRecord, KnowledgeArticle, CompanyPolicy,
     AgentTrace, AdminNotification, AgentPolicyConfig, utc_now
 )
-from app.services.state_service import serialize_customer, serialize_order, serialize_ticket
-from app.services.realtime import manager
+from app.services.state_service import serialize_customer, serialize_order, serialize_ticket, serialize_notification
+from app.services.realtime import manager, safe_broadcast
 from app.rag.retriever import retrieve_detailed
 
 logger = logging.getLogger("deskpilot.agent.tools")
@@ -27,6 +27,7 @@ class ToolContext:
     customer: Optional[Customer]
     ticket: Optional[Ticket]
     policy_config: AgentPolicyConfig
+    escalated_by_tool: bool = False
 
 def _normalize_order_id(order_id: Optional[str]) -> str:
     if not order_id:
@@ -244,6 +245,7 @@ def issue_order_refund(context: ToolContext, orderId: str, amountInr: float, rea
             )
             context.db.add(notif)
             context.db.commit()
+            safe_broadcast(manager.broadcast_urgent_notification(serialize_notification(notif)))
 
         return {
             "status": "pending_approval",
@@ -387,15 +389,21 @@ def process_warranty_claim(context: ToolContext, orderId: str, defectDescription
 
 def request_human_assistance(context: ToolContext, reason: str, **kwargs) -> Tuple[Dict[str, Any], str, Optional[Dict[str, str]]]:
     """Immediately hand off conversation to human specialist and pause further automated AI replies."""
+    from app.services.routing import select_best_agent
+
     ticket = context.ticket
+    assigned_name = "Priya S."
     if ticket:
+        assigned_name, _, _ = select_best_agent(context.db, ticket.topic)
         ticket.human_requested = True
         ticket.human_requested_reason = reason
         ticket.ai_paused_for_human = True
         ticket.status = "Human Requested"
         ticket.priority = "P1"
         ticket.priority_label = "Urgent"
+        ticket.assigned_to = assigned_name
         ticket.updated_at = utc_now()
+        context.escalated_by_tool = True
 
         notif_id = f"NOTIF-{uuid.uuid4().hex[:6].upper()}"
         notif = AdminNotification(
@@ -411,12 +419,13 @@ def request_human_assistance(context: ToolContext, reason: str, **kwargs) -> Tup
         )
         context.db.add(notif)
         context.db.commit()
+        safe_broadcast(manager.broadcast_urgent_notification(serialize_notification(notif)))
 
     return {
         "escalated": True,
         "status": "Human Requested",
-        "assignedTo": ticket.assigned_to if ticket else "Priya S."
-    }, "completed", {"toolName": "request_human_assistance", "label": "Escalated to Priya S."}
+        "assignedTo": assigned_name
+    }, "completed", {"toolName": "request_human_assistance", "label": f"Escalated to {assigned_name}"}
 
 def update_ticket_status(context: ToolContext, topic: Optional[str] = None, priority: Optional[str] = None, status: Optional[str] = None, **kwargs) -> Tuple[Dict[str, Any], str, Optional[Dict[str, str]]]:
     """Update ticket topic, priority (P1/P2/P3), and status."""

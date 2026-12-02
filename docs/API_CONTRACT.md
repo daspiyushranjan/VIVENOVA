@@ -173,7 +173,10 @@ Send a message on a ticket. Can be sent by a customer, agent, or AI.
 
 ### 3.5 PATCH /api/tickets/{id} [MVP]
 Update ticket properties (status, priority, topic, aiPausedForHuman, assignedTo).
-- **Headers**: `Authorization: Bearer <token>`
+- **Headers**: `Authorization: Bearer <token>` (Admin/Agent only)
+- **Takeover & Handback Rules (Loop 5)**:
+  - `aiPausedForHuman: true` (Takeover): pauses automated AI replies (`ai_paused_for_human = true`), assigns `assignedTo` to the acting agent (`user.name` unless explicitly overridden), and records a `takeover` entry in `ticket_events`.
+  - `aiPausedForHuman: false` (Handback): resumes AI auto-replies on the next customer message (`ai_paused_for_human = false`, `human_requested = false`), preserves current `assignedTo`, and records a `handback` entry in `ticket_events`.
 - **Request**:
   ```json
   {
@@ -210,8 +213,12 @@ Customer requests human takeover when unsatisfied with automated answers.
   ```
 
 ### 3.7 POST /api/tickets/{id}/run-ai [MVP]
-Trigger AI reasoning on ticket (auto reply, draft suggestion, or force send).
-- **Headers**: `Authorization: Bearer <token>`
+Trigger AI reasoning on ticket (auto reply, copilot draft suggestion, or force send).
+- **Headers**: `Authorization: Bearer <token>` (Admin/Agent only)
+- **Modes**:
+  - `"draft"`: Calls copilot suggestion engine (`generate_suggestion`), saves `aiSuggestedReply`, `aiSuggestedConfidence`, and `aiGroundedSources` without auto-sending, and emits `ticket.ai_typing` + `ticket.ai_suggested`.
+  - `"auto"`: Runs autonomous agent unless `aiPausedForHuman` is true (in which case it skips model auto-reply and drafts a copilot suggestion).
+  - `"send"`: Forces an autonomous agent reply.
 - **Request**:
   ```json
   {
@@ -228,7 +235,12 @@ Trigger AI reasoning on ticket (auto reply, draft suggestion, or force send).
 
 ### 3.8 POST /api/tickets/{id}/approve-suggested [MVP]
 Agent approves AI-suggested draft with optional manual edits and sends to customer.
-- **Headers**: `Authorization: Bearer <token>`
+- **Headers**: `Authorization: Bearer <token>` (Admin/Agent only)
+- **Behavior (Loop 5)**:
+  - Uses `editedBody` if provided (rejects empty/whitespace-only bodies with HTTP `400`), otherwise uses saved `aiSuggestedReply`.
+  - Appends a message with `role = "admin"` and `authorName = user.name` (the real agent's name).
+  - Clears `aiSuggestedReply`, `aiSuggestedConfidence`, and `aiGroundedSources`.
+  - Broadcasts `message.created` and `ticket.updated`.
 - **Request**:
   ```json
   {
@@ -455,6 +467,11 @@ Reset DB state to fresh demo seed.
 ### 7.1 WebSocket Endpoint: `ws://localhost:8000/ws` [MVP]
 Client connects with auth token query param: `ws://localhost:8000/ws?token=<token>`.
 
+- **Authentication & Audience Scoping (Loop 5)**:
+  - Tokens are validated on connect; missing, expired, or invalid JWTs are rejected immediately (close code `4001` / HTTP 403).
+  - `admin` / `agent` connections receive all events (`message.created`, `ticket.updated`, `ticket.ai_suggested`, `ticket.ai_typing`, `notification.urgent`).
+  - `customer` connections ONLY receive ticket-scoped events (`message.created`, `ticket.updated`, `ticket.ai_typing`) for tickets belonging to their own `customerId` or `email`. They never receive another customer's events, `ticket.ai_suggested`, or `notification.urgent`.
+
 #### Realtime Event Types & Payloads:
 
 1. **`message.created`**: Broadcast when a new message is appended to a ticket.
@@ -480,16 +497,19 @@ Client connects with auth token query param: `ws://localhost:8000/ws?token=<toke
      "event": "ticket.updated",
      "data": {
        "ticketId": "VN-3842",
-       "status": "Human Requested",
-       "priority": "P1",
-       "priorityLabel": "Urgent",
-       "aiPausedForHuman": true,
-       "assignedTo": "Priya S."
+       "ticket": {
+         "id": "VN-3842",
+         "status": "Human Requested",
+         "priority": "P1",
+         "priorityLabel": "Urgent",
+         "aiPausedForHuman": true,
+         "assignedTo": "Priya S."
+       }
      }
    }
    ```
 
-3. **`ticket.ai_suggested`**: Broadcast when AI finishes drafting a suggested reply with confidence score.
+3. **`ticket.ai_suggested`**: Broadcast to admin/agent clients when copilot finishes drafting a suggested reply with confidence score and citations.
    ```json
    {
      "event": "ticket.ai_suggested",
@@ -497,12 +517,26 @@ Client connects with auth token query param: `ws://localhost:8000/ws?token=<toke
        "ticketId": "VN-3842",
        "aiSuggestedReply": "Hi Rohan, order #VN-2841 is scheduled to dispatch this afternoon.",
        "aiSuggestedConfidence": 96,
-       "aiGroundedSources": 2
+       "aiGroundedSources": 2,
+       "citations": [
+         { "fileName": "Threadora_Shipping_and_Delivery_Policy.pdf", "pageNumber": 1, "section": "Dispatch SLA" }
+       ]
      }
    }
    ```
 
-4. **`notification.urgent`**: Triggered when a critical sentiment (< 20) or human escalation occurs.
+4. **`ticket.ai_typing`**: Broadcast around autonomous agent and copilot generation runs (`typing: true` on start, `typing: false` on finish).
+   ```json
+   {
+     "event": "ticket.ai_typing",
+     "data": {
+       "ticketId": "VN-3842",
+       "typing": true
+     }
+   }
+   ```
+
+5. **`notification.urgent`**: Triggered when a critical sentiment (< 20), SLA warning/breach, or human escalation occurs (Admin/Agent only).
    ```json
    {
      "event": "notification.urgent",
@@ -519,7 +553,7 @@ Client connects with auth token query param: `ws://localhost:8000/ws?token=<toke
    }
    ```
 
-5. **`chat.stream_chunk` [LATER]**:
+6. **`chat.stream_chunk` [LATER]**:
    Streaming AI tokens to the live chat interface.
    ```json
    {
