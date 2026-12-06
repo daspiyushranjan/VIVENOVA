@@ -380,3 +380,72 @@ def validate_reply_citations(
         logger.warning(f"Citation validator stripped ungrounded citations: {stripped}")
 
     return cleaned, stripped
+
+
+HIGH_RISK_CONFIDENCE_RE = re.compile(
+    r"\b(money|refund|refunds|payment|pay|charge|charges|deduct|deducted|paise|paisa|rupee|inr|"
+    r"fee|price|compensation|eligible|eligibility|qualify|legal|lawsuit|court|attorney|lawyer|"
+    r"sue|compliance|account|password|login|delete account|fraud|scam|unauthorized|stolen|hack)\b|₹",
+    re.IGNORECASE,
+)
+
+LOW_CONFIDENCE_NOTE = "I'm not fully certain — please confirm with our support team."
+LOW_CONFIDENCE_ESCALATION_REPLY = (
+    "This seems like something our team should handle directly. Let me connect you with an agent."
+)
+
+
+def evaluate_confidence_routing(top_score: float, message_text: str) -> Dict[str, Any]:
+    """
+    Deterministic confidence-band router (Tasks 6 & 7):
+    - top_score < 0.50 AND high-risk keywords (money/eligibility/legal/account/fraud) -> escalate to human (High / Needs Human Review).
+    - 0.50 <= top_score < 0.60 (or < 0.60 without risk escalation) -> answer with uncertainty note.
+    - top_score >= 0.60 -> answer normally.
+    """
+    score = float(top_score or 0.0)
+    has_risk = bool(HIGH_RISK_CONFIDENCE_RE.search(message_text or ""))
+
+    if score < 0.50 and has_risk:
+        return {
+            "action": "escalate_human",
+            "score": score,
+            "hasRisk": True,
+            "reply": LOW_CONFIDENCE_ESCALATION_REPLY,
+            "priority": "P2",
+            "priorityLabel": "High",
+            "topic": "Needs Human Review",
+            "uncertaintyNote": None,
+        }
+
+    if score < 0.60:
+        return {
+            "action": "answer_with_uncertainty",
+            "score": score,
+            "hasRisk": has_risk,
+            "reply": None,
+            "priority": None,
+            "priorityLabel": None,
+            "topic": None,
+            "uncertaintyNote": LOW_CONFIDENCE_NOTE,
+        }
+
+    return {
+        "action": "answer_normally",
+        "score": score,
+        "hasRisk": has_risk,
+        "reply": None,
+        "priority": None,
+        "priorityLabel": None,
+        "topic": None,
+        "uncertaintyNote": None,
+    }
+
+
+def apply_confidence_note(reply_text: str, top_score: float) -> str:
+    """Appends the Task 6 uncertainty note when 0 < top_score < 0.60."""
+    if not reply_text:
+        return reply_text
+    if 0.0 < float(top_score or 0.0) < 0.60 and LOW_CONFIDENCE_NOTE not in reply_text:
+        return f"{reply_text.rstrip()}\n\n{LOW_CONFIDENCE_NOTE}"
+    return reply_text
+

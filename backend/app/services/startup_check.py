@@ -109,6 +109,7 @@ def get_health_status(probe_llm: bool = True) -> Dict[str, Any]:
         "app": "DeskPilot",
         "version": "1.0.0",
         "demoMode": settings.DEMO_MODE,
+        "dryRun": settings.DRY_RUN,
         "models": {
             "chatModel": settings.GEMINI_MODEL,
             "embedModel": settings.GEMINI_EMBED_MODEL,

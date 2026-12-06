@@ -2,6 +2,7 @@ import json
 from datetime import datetime, timezone
 from typing import Dict, Any, List
 from sqlalchemy.orm import Session
+from app.config import settings
 from app.models.entities import (
     User, Customer, Product, OrderRecord, Ticket, Message,
     AgentTrace, KnowledgeArticle, CompanyPolicy,
@@ -107,13 +108,24 @@ def serialize_message(m: Message) -> Dict[str, Any]:
             tool_chips = json.loads(m.tool_chips_json)
         except Exception:
             tool_chips = None
+    citations = None
+    if getattr(m, "citations_json", None):
+        try:
+            parsed = json.loads(m.citations_json)
+            if isinstance(parsed, list):
+                citations = [c for c in parsed if float(c.get("score", 0)) > 0]
+                if not citations:
+                    citations = None
+        except Exception:
+            citations = None
     return {
         "id": m.id,
         "role": m.role,
         "authorName": m.author_name,
         "body": m.body,
         "createdAt": _iso_utc(m.created_at),
-        "toolChips": tool_chips
+        "toolChips": tool_chips,
+        "citations": citations,
     }
 
 def serialize_agent_trace(t: AgentTrace) -> Dict[str, Any]:
@@ -148,6 +160,17 @@ def serialize_ticket(t: Ticket) -> Dict[str, Any]:
         except Exception:
             pending_approval = None
 
+    ai_suggested_citations = None
+    if getattr(t, "ai_suggested_citations_json", None):
+        try:
+            parsed_cits = json.loads(t.ai_suggested_citations_json)
+            if isinstance(parsed_cits, list):
+                ai_suggested_citations = [c for c in parsed_cits if float(c.get("score", 0)) > 0]
+                if not ai_suggested_citations:
+                    ai_suggested_citations = None
+        except Exception:
+            ai_suggested_citations = None
+
     messages = [serialize_message(m) for m in t.messages] if t.messages else []
     agent_trace = [serialize_agent_trace(tr) for tr in t.agent_traces] if t.agent_traces else []
 
@@ -177,6 +200,7 @@ def serialize_ticket(t: Ticket) -> Dict[str, Any]:
         "aiSuggestedReply": t.ai_suggested_reply,
         "aiSuggestedConfidence": t.ai_suggested_confidence,
         "aiGroundedSources": t.ai_grounded_sources,
+        "aiSuggestedCitations": ai_suggested_citations,
         "pendingApproval": pending_approval,
         "resolvedAt": _iso_utc(t.resolved_at) if getattr(t, "resolved_at", None) else None,
         "resolvedBy": getattr(t, "resolved_by", None),
@@ -277,7 +301,8 @@ def build_state(user: User | None, db: Session) -> Dict[str, Any]:
             "knowledgeBase": kb,
             "companyPolicies": policies,
             "notifications": [],
-            "policy": policy_config
+            "policy": policy_config,
+            "dryRun": bool(settings.DRY_RUN),
         }
 
     is_privileged = user.role in ["admin", "agent"]
@@ -331,7 +356,8 @@ def build_state(user: User | None, db: Session) -> Dict[str, Any]:
         "knowledgeBase": kb,
         "companyPolicies": policies,
         "notifications": notifications,
-        "policy": policy_config
+        "policy": policy_config,
+        "dryRun": bool(settings.DRY_RUN),
     }
     if analytics_summary is not None:
         res["analyticsSummary"] = analytics_summary

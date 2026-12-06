@@ -456,6 +456,24 @@ Place a new demo order from storefront bag.
   }
   ```
 
+### 5.2 POST /api/orders/{order_id}/refund [Loop 8]
+Strict admin-only direct refund endpoint (`user.role == "admin"`; `403` for `agent` and `customer`).
+- **Headers**: `Authorization: Bearer <token>` (`admin` only)
+- **Request**: `{ "idempotency_key": "...", "amountInr": 1299, "reasonCode": "DUPLICATE_CHARGE", "reason": "...", "ticketId": "VN-3844" }` (`idempotency_key` required; missing returns `422`).
+- **Behavior**: Checks 24-hour `idempotency_log` cache, validates via `authorize_proposed_action`, and honors `DRY_RUN=true` (`simulated: true`, `[SIMULATED]` log, zero DB writes).
+
+### 5.3 PATCH /api/orders/{order_id} [Loop 8]
+Order status/payment/tracking update endpoint (admin/agent only).
+- **Request**: `{ "idempotency_key": "...", "orderStatus": "Delivered", "paymentStatus": "Paid", "trackingCode": "..." }` (`idempotency_key` required; missing returns `422`).
+- **Behavior**: 24-hour idempotency cache + `DRY_RUN` simulation mode.
+
+### 5.4 POST /api/orders/{order_id}/cancel [Loop 8]
+Cancel pre-dispatch order through `action_authorizer` with customer ownership enforcement (`403` on foreign orders) and `DRY_RUN` simulation support.
+
+### 5.5 Loop 8 State & Citation Extensions
+- `DeskState.dryRun`: Boolean indicating server `DRY_RUN` mode (`DEMO MODE` badge in UI).
+- `TicketMessage.citations` & `Ticket.aiSuggestedCitations`: Optional retrieved source list (`fileName`, `pageNumber`, `section`, `score > 0`).
+
 ---
 
 ## 6. Admin Policy & Notifications

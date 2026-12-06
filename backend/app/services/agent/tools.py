@@ -9,6 +9,7 @@ from typing import Dict, Any, Optional, Tuple, List
 from dataclasses import dataclass, field
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.models.entities import (
     Ticket, Customer, OrderRecord, KnowledgeArticle, CompanyPolicy,
     AgentTrace, AdminNotification, AgentPolicyConfig, TicketEvent, utc_now
@@ -16,7 +17,9 @@ from app.models.entities import (
 from app.services.state_service import serialize_customer, serialize_order, serialize_ticket, serialize_notification
 from app.services.realtime import manager, safe_broadcast
 from app.services.agent.policy_rules import validate_refund_eligibility
+from app.services.agent.action_authorizer import authorize_proposed_action
 from app.services.kb_gaps import log_knowledge_gap
+from app.utils.pii_redactor import redact_structure
 from app.rag.retriever import retrieve_detailed
 
 logger = logging.getLogger("deskpilot.agent.tools")
@@ -181,13 +184,28 @@ def read_policy_pdf(context: ToolContext, articleId: str, question: Optional[str
 
 def sync_pending_payment(context: ToolContext, orderId: str, **kwargs) -> Tuple[Dict[str, Any], str, Optional[Dict[str, str]]]:
     """Resolve gateway payment sync delay for an order stuck in pending sync."""
-    norm_id = _normalize_order_id(orderId)
-    order = context.db.query(OrderRecord).filter(OrderRecord.id == norm_id).first()
-    if not order:
-        return {"executed": False, "error": f"Order {norm_id} not found."}, "failed", None
+    auth = authorize_proposed_action(
+        db=context.db,
+        ticket_id=context.ticket_id,
+        customer_id=context.customer_id,
+        action_type="sync_payment",
+        args={"orderId": orderId},
+    )
+    if not auth["authorized"]:
+        if auth.get("escalated"):
+            context.escalated_by_tool = True
+        return {"executed": False, "error": auth.get("reason", "Action blocked.")}, auth["status"], None
 
-    if order.customer_id != context.customer_id:
-        return {"executed": False, "error": "Order does not belong to customer."}, "blocked", None
+    order = auth["order"]
+    if settings.DRY_RUN:
+        logger.info("[SIMULATED] sync_pending_payment for order %s ticket %s", order.id, context.ticket_id)
+        return {
+            "executed": True,
+            "simulated": True,
+            "orderId": order.id,
+            "paymentStatus": "Paid",
+            "orderStatus": "Confirmed",
+        }, "completed", {"toolName": "sync_pending_payment", "label": f"[SIMULATED] Payment synced · {order.id}"}
 
     order.payment_status = "Paid"
     if order.order_status in ["Payment Pending", "Confirmed"]:
@@ -213,72 +231,64 @@ def issue_order_refund(
     **kwargs
 ) -> Tuple[Dict[str, Any], str, Optional[Dict[str, str]]]:
     """
-    Issue an order refund in INR with strict code-enforced guardrails:
-    1. Belongs to customer.
-    2. Idempotent check & balance cap.
-    3. Strict policy eligibility validation against REAL order state via policy_rules.py.
-    4. Auto-refund limit check & auto_deploy check.
-    5. Pending approval gate when over limit or in review mode.
+    Issue an order refund in INR routed strictly through action_authorizer.
+    Never executes unless deterministic eligibility, ownership, balance, injection,
+    and threshold checks pass. Respects DRY_RUN mode.
     """
-    norm_id = _normalize_order_id(orderId)
-    order = context.db.query(OrderRecord).filter(OrderRecord.id == norm_id).first()
-    if not order:
-        return {"status": "blocked", "executed": False, "error": f"Order {norm_id} not found."}, "failed", None
-
-    # 1. Customer verification
-    if order.customer_id != context.customer_id:
-        return {"status": "blocked", "executed": False, "reason": "Order does not belong to customer."}, "blocked", None
-
-    # 2. Idempotency & remaining balance check
-    already_refunded = order.refunded_inr or 0
-    remaining_refundable = order.total_inr - already_refunded
-
-    if order.payment_status == "Refunded" or remaining_refundable <= 0:
-        return {
-            "status": "blocked",
-            "executed": False,
-            "reason": f"Order {order.id} is already fully refunded (₹{already_refunded} refunded)."
-        }, "blocked", None
-
-    eligible_payment_statuses = ["Paid", "Duplicate Charge", "Payment Deducted (Pending Sync)"]
-    if order.payment_status not in eligible_payment_statuses:
-        return {
-            "status": "blocked",
-            "executed": False,
-            "reason": f"Order payment status '{order.payment_status}' is not eligible for refund."
-        }, "blocked", None
-
-    # 3. Deterministic Policy Eligibility Validation (cannot be overridden by model)
     effective_code = reasonCode or reason_code
-    eligibility = validate_refund_eligibility(order, effective_code)
-    _record_policy_citation_source(context, eligibility.get("citation", ""))
-    if not eligibility["eligible"]:
+    auth = authorize_proposed_action(
+        db=context.db,
+        ticket_id=context.ticket_id,
+        customer_id=context.customer_id,
+        action_type="refund",
+        args={
+            "orderId": orderId,
+            "amountInr": amountInr,
+            "reason": reason,
+            "reasonCode": effective_code,
+        },
+    )
+    if auth.get("policyCitation"):
+        _record_policy_citation_source(context, auth["policyCitation"])
+    elif auth.get("eligibility", {}).get("citation"):
+        _record_policy_citation_source(context, auth["eligibility"]["citation"])
+
+    if auth["status"] in ("blocked", "failed"):
+        if auth.get("escalated"):
+            context.escalated_by_tool = True
         return {
-            "status": "blocked",
+            "status": auth["status"],
             "executed": False,
-            "reasonCode": eligibility["reason_code"],
-            "policyCitation": eligibility["citation"],
-            "reason": eligibility["reason"],
-            "allowedAlternative": eligibility["alternative"],
-        }, "blocked", None
+            "reasonCode": auth.get("reasonCode"),
+            "policyCitation": auth.get("policyCitation"),
+            "reason": auth.get("reason"),
+            "error": auth.get("reason"),
+            "allowedAlternative": auth.get("allowedAlternative"),
+        }, auth["status"], None
 
-    amount = int(amountInr)
-    if amount <= 0:
-        return {"status": "blocked", "executed": False, "reason": "Refund amount must be greater than 0."}, "blocked", None
+    order = auth["order"]
+    amount = int(auth["amountInr"])
+    eligibility = auth["eligibility"]
+    already_refunded = order.refunded_inr or 0
 
-    if amount > remaining_refundable:
-        return {
-            "status": "blocked",
-            "executed": False,
-            "reason": f"Requested refund ₹{amount} exceeds remaining refundable balance of ₹{remaining_refundable}."
-        }, "blocked", None
-
-    limit_inr = context.policy_config.auto_refund_limit_inr
-    auto_deploy = context.policy_config.auto_deploy_enabled
-
-    # 4. Check Auto-Refund Limit and Review Mode
-    if amount > limit_inr or not auto_deploy:
+    if auth["status"] == "pending_approval":
+        limit_inr = auth["limitInr"]
         approval_id = f"APR-{uuid.uuid4().hex[:6].upper()}"
+        if settings.DRY_RUN:
+            logger.info("[SIMULATED] Refund approval queued order=%s amount=%s", order.id, amount)
+            return {
+                "status": "pending_approval",
+                "simulated": True,
+                "executed": False,
+                "requiresApproval": True,
+                "approvalId": approval_id,
+                "limitInr": limit_inr,
+                "amountInr": amount,
+                "reasonCode": eligibility["reason_code"],
+                "policyCitation": eligibility["citation"],
+                "message": f"[SIMULATED] ₹{amount} exceeds automated refund limit of ₹{limit_inr}. Queued for human supervisor approval."
+            }, "completed", {"toolName": "issue_order_refund", "label": f"[SIMULATED] Approval queued · {order.id}"}
+
         approval_data = {
             "id": approval_id,
             "actionType": "refund",
@@ -295,7 +305,6 @@ def issue_order_refund(
             context.ticket.status = "Pending Approval"
             context.ticket.updated_at = utc_now()
 
-            # Create admin notification
             notif_id = f"NOTIF-{uuid.uuid4().hex[:6].upper()}"
             notif = AdminNotification(
                 id=notif_id,
@@ -324,7 +333,20 @@ def issue_order_refund(
             "message": f"₹{amount} exceeds automated refund limit of ₹{limit_inr}. Queued for human supervisor approval."
         }, "completed", {"toolName": "issue_order_refund", "label": f"Approval queued · {order.id}"}
 
-    # 5. Execute authorized refund
+    # Authorized execution (check DRY_RUN)
+    if settings.DRY_RUN:
+        logger.info("[SIMULATED] issue_order_refund order=%s amount=%s reasonCode=%s", order.id, amount, eligibility["reason_code"])
+        return {
+            "status": "executed",
+            "simulated": True,
+            "executed": True,
+            "orderId": order.id,
+            "refundedInr": already_refunded + amount,
+            "paymentStatus": "Refunded",
+            "reasonCode": eligibility["reason_code"],
+            "policyCitation": eligibility["citation"],
+        }, "completed", {"toolName": "issue_order_refund", "label": f"[SIMULATED] Refunded ₹{amount} · {order.id}"}
+
     now = utc_now()
     order.payment_status = "Refunded"
     order.order_status = "Refunded"
@@ -350,30 +372,48 @@ def issue_order_refund(
 
 def initiate_exchange_or_return(context: ToolContext, orderId: str, action: str, targetSize: Optional[str] = None, **kwargs) -> Tuple[Dict[str, Any], str, Optional[Dict[str, str]]]:
     """Initiate a 14-day size exchange or generate a prepaid return label for a delivered order."""
-    norm_id = _normalize_order_id(orderId)
-    order = context.db.query(OrderRecord).filter(OrderRecord.id == norm_id).first()
-    if not order:
-        return {"executed": False, "error": f"Order {norm_id} not found."}, "failed", None
-
-    if order.customer_id != context.customer_id:
-        return {"executed": False, "error": "Order does not belong to customer."}, "blocked", None
-
+    _record_policy_citation_source(context, "[Threadora_Return_and_Exchange_Policy.pdf, p. 1]")
     act = "exchange" if action == "exchange" else "return_label"
-    label_code = f"RL-{random.randint(10000, 89999)}-IN"
-    order.tracking_code = label_code
+    auth = authorize_proposed_action(
+        db=context.db,
+        ticket_id=context.ticket_id,
+        customer_id=context.customer_id,
+        action_type=act,
+        args={"orderId": orderId, "action": act, "targetSize": targetSize},
+    )
+    if not auth["authorized"]:
+        if auth.get("escalated"):
+            context.escalated_by_tool = True
+        return {"executed": False, "error": auth.get("reason")}, auth["status"], None
 
-    if act == "exchange":
-        order.order_status = "Exchange Initiated"
-        if targetSize and order.items_json:
-            try:
-                items = json.loads(order.items_json)
-                if items and isinstance(items, list):
-                    items[0]["size"] = targetSize
-                    order.items_json = json.dumps(items)
-            except Exception:
-                pass
-    else:
-        order.order_status = "Return Label Sent"
+    order = auth["order"]
+    label_code = f"RL-{random.randint(10000, 89999)}-IN"
+    new_status = "Exchange Initiated" if act == "exchange" else "Return Label Sent"
+    chip_label = f"Exchange {targetSize or ''} · {order.id}".strip() if act == "exchange" else f"Return label · {label_code}"
+
+    if settings.DRY_RUN:
+        logger.info("[SIMULATED] initiate_exchange_or_return order=%s action=%s label=%s", order.id, act, label_code)
+        return {
+            "executed": True,
+            "simulated": True,
+            "action": act,
+            "orderId": order.id,
+            "trackingCode": label_code,
+            "orderStatus": new_status,
+            "targetSize": targetSize,
+        }, "completed", {"toolName": "initiate_exchange_or_return", "label": f"[SIMULATED] {chip_label}"}
+
+    order.tracking_code = label_code
+    order.order_status = new_status
+
+    if act == "exchange" and targetSize and order.items_json:
+        try:
+            items = json.loads(order.items_json)
+            if items and isinstance(items, list):
+                items[0]["size"] = targetSize
+                order.items_json = json.dumps(items)
+        except Exception:
+            pass
 
     if context.ticket:
         context.ticket.updated_at = utc_now()
@@ -381,7 +421,6 @@ def initiate_exchange_or_return(context: ToolContext, orderId: str, action: str,
     context.db.commit()
     context.db.refresh(order)
 
-    chip_label = f"Exchange {targetSize or ''} · {order.id}".strip() if act == "exchange" else f"Return label · {label_code}"
     return {
         "executed": True,
         "action": act,
@@ -392,25 +431,37 @@ def initiate_exchange_or_return(context: ToolContext, orderId: str, action: str,
     }, "completed", {"toolName": "initiate_exchange_or_return", "label": chip_label}
 
 def cancel_order(context: ToolContext, orderId: str, reason: Optional[str] = None, **kwargs) -> Tuple[Dict[str, Any], str, Optional[Dict[str, str]]]:
-    """Cancel order under Order Cancellation Policy if not yet dispatched."""
-    norm_id = _normalize_order_id(orderId)
-    order = context.db.query(OrderRecord).filter(OrderRecord.id == norm_id).first()
-    if not order:
-        return {"executed": False, "error": f"Order {norm_id} not found."}, "failed", None
-
-    if order.customer_id != context.customer_id:
-        return {"executed": False, "error": "Order does not belong to customer."}, "blocked", None
-
+    """Cancel order under Order Cancellation Policy via action_authorizer if not yet dispatched."""
     _record_policy_citation_source(context, "[Threadora_Order_Cancellation_Policy.pdf, p. 1]")
-    cancellable = ["Payment Pending", "Confirmed", "Packed · Ships Today"]
-    if order.order_status not in cancellable:
+    auth = authorize_proposed_action(
+        db=context.db,
+        ticket_id=context.ticket_id,
+        customer_id=context.customer_id,
+        action_type="cancel",
+        args={"orderId": orderId, "reason": reason},
+    )
+    if not auth["authorized"]:
+        if auth.get("escalated"):
+            context.escalated_by_tool = True
         return {
             "executed": False,
+            "orderId": _normalize_order_id(orderId),
+            "policyCitation": auth.get("policyCitation", "[Threadora_Order_Cancellation_Policy.pdf, p. 1]"),
+            "error": auth.get("reason"),
+            "message": auth.get("reason"),
+        }, auth["status"], None
+
+    order = auth["order"]
+    if settings.DRY_RUN:
+        logger.info("[SIMULATED] cancel_order %s", order.id)
+        return {
+            "executed": True,
+            "simulated": True,
             "orderId": order.id,
-            "currentStatus": order.order_status,
-            "policyCitation": "[Threadora_Order_Cancellation_Policy.pdf, p. 1]",
-            "message": f"Order {order.id} is already '{order.order_status}' and cannot be cancelled per Cancellation Policy. Offer a free 14-day return upon delivery instead."
-        }, "blocked", None
+            "orderStatus": "Cancelled",
+            "paymentStatus": "Refunded" if order.payment_status in ["Paid", "Duplicate Charge"] else order.payment_status,
+            "refundedInr": order.total_inr if order.payment_status in ["Paid", "Duplicate Charge"] else 0,
+        }, "completed", {"toolName": "cancel_order", "label": f"[SIMULATED] Cancelled · {order.id}"}
 
     now = utc_now()
     order.order_status = "Cancelled"
@@ -436,15 +487,33 @@ def cancel_order(context: ToolContext, orderId: str, reason: Optional[str] = Non
 
 def process_warranty_claim(context: ToolContext, orderId: str, defectDescription: str, **kwargs) -> Tuple[Dict[str, Any], str, Optional[Dict[str, str]]]:
     """Approve and dispatch free replacement under Warranty Policy."""
-    norm_id = _normalize_order_id(orderId)
-    order = context.db.query(OrderRecord).filter(OrderRecord.id == norm_id).first()
-    if not order:
-        return {"executed": False, "error": f"Order {norm_id} not found."}, "failed", None
+    _record_policy_citation_source(context, "[Threadora_Warranty_Policy.pdf, p. 1]")
+    auth = authorize_proposed_action(
+        db=context.db,
+        ticket_id=context.ticket_id,
+        customer_id=context.customer_id,
+        action_type="warranty",
+        args={"orderId": orderId, "defectDescription": defectDescription},
+    )
+    if not auth["authorized"]:
+        if auth.get("escalated"):
+            context.escalated_by_tool = True
+        return {"executed": False, "error": auth.get("reason")}, auth["status"], None
 
-    if order.customer_id != context.customer_id:
-        return {"executed": False, "error": "Order does not belong to customer."}, "blocked", None
-
+    order = auth["order"]
     replacement_code = f"WR-{random.randint(10000, 89999)}-IN"
+
+    if settings.DRY_RUN:
+        logger.info("[SIMULATED] process_warranty_claim order=%s tracking=%s", order.id, replacement_code)
+        return {
+            "executed": True,
+            "simulated": True,
+            "orderId": order.id,
+            "orderStatus": "Warranty Replacement",
+            "replacementTracking": replacement_code,
+            "defectDescription": defectDescription,
+        }, "completed", {"toolName": "process_warranty_claim", "label": f"[SIMULATED] Warranty replacement · {replacement_code}"}
+
     order.order_status = "Warranty Replacement"
     order.tracking_code = replacement_code
 
@@ -466,10 +535,31 @@ def request_human_assistance(context: ToolContext, reason: str, **kwargs) -> Tup
     """Immediately hand off conversation to human specialist and pause further automated AI replies."""
     from app.services.routing import select_best_agent
 
+    auth = authorize_proposed_action(
+        db=context.db,
+        ticket_id=context.ticket_id,
+        customer_id=context.customer_id,
+        action_type="escalate",
+        args={"reason": reason},
+    )
+    if not auth["authorized"]:
+        if auth.get("escalated"):
+            context.escalated_by_tool = True
+        return {"escalated": True, "status": "Human Requested", "blockedReason": auth.get("reason")}, "blocked", None
+
     ticket = context.ticket
     assigned_name = "Priya S."
     if ticket:
         assigned_name, _, _ = select_best_agent(context.db, ticket.topic)
+        if settings.DRY_RUN:
+            logger.info("[SIMULATED] request_human_assistance ticket=%s assigned=%s", ticket.id, assigned_name)
+            return {
+                "escalated": True,
+                "simulated": True,
+                "status": "Human Requested",
+                "assignedTo": assigned_name,
+            }, "completed", {"toolName": "request_human_assistance", "label": f"[SIMULATED] Escalated to {assigned_name}"}
+
         ticket.human_requested = True
         ticket.human_requested_reason = reason
         ticket.ai_paused_for_human = True
@@ -660,14 +750,16 @@ def execute_d2c_tool(
 
     duration_ms = max(1, int((time.perf_counter() - start_time) * 1000))
 
-    # Persist agent trace
+    # Persist PII-redacted agent trace to audit trail
+    safe_args = redact_structure(args)
+    safe_result = redact_structure(result)
     trace = AgentTrace(
         id=f"TRC-{uuid.uuid4().hex[:6].upper()}",
         ticket_id=context.ticket_id,
         step_number=step_number,
         tool_name=tool_name,
-        arguments_json=json.dumps(args),
-        result_json=json.dumps(result),
+        arguments_json=json.dumps(safe_args),
+        result_json=json.dumps(safe_result),
         status=status,
         duration_ms=duration_ms,
         timestamp=utc_now()

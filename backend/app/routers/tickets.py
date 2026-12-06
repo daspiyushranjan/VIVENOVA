@@ -6,6 +6,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
+from app.config import settings
 from app.database import get_db
 from app.models.entities import (
     User, Customer, OrderRecord, Ticket, Message, AgentTrace, AdminNotification, TicketEvent, utc_now
@@ -226,6 +227,7 @@ async def reply_ticket(
         ticket.ai_suggested_reply = None
         ticket.ai_suggested_confidence = None
         ticket.ai_grounded_sources = 0
+        ticket.ai_suggested_citations_json = None
         if ticket.status == "Open" and not ticket.ai_paused_for_human and not ticket.human_requested:
             ticket.status = "AI Handled"
     elif role == "customer":
@@ -233,6 +235,7 @@ async def reply_ticket(
         ticket.ai_suggested_reply = None
         ticket.ai_suggested_confidence = None
         ticket.ai_grounded_sources = 0
+        ticket.ai_suggested_citations_json = None
         if ticket.status == "Resolved":
             ticket.status = "Open"
             ticket.resolved_at = None
@@ -577,6 +580,7 @@ async def approve_suggested(
     ticket.ai_suggested_reply = None
     ticket.ai_suggested_confidence = None
     ticket.ai_grounded_sources = 0
+    ticket.ai_suggested_citations_json = None
     ticket.updated_at = now
     if ticket.status == "Open" and not ticket.ai_paused_for_human and not ticket.human_requested:
         ticket.status = "AI Handled"
@@ -651,6 +655,16 @@ async def approval_decision(
 
         if amount > remaining or amount <= 0:
             raise HTTPException(status_code=400, detail=f"Invalid approval refund amount ₹{amount} (remaining: ₹{remaining}).")
+
+        if settings.DRY_RUN:
+            logger.info("[SIMULATED] Admin approval refund ticket=%s order=%s amount=%s", ticket.id, order.id, amount)
+            return {
+                "simulated": True,
+                "ticket": serialize_ticket(ticket),
+                "order": {"id": order.id, "paymentStatus": order.payment_status, "refundedInr": order.refunded_inr},
+                "state": build_state(user, db),
+                "message": f"[SIMULATED] Would approve ₹{amount:,} refund for {order.id}. No database write executed.",
+            }
 
         # Execute refund state changes
         order.payment_status = "Refunded"

@@ -3,9 +3,14 @@ import sys
 import json
 from typing import List, Dict, Any
 
-from app.config import BACKEND_DIR
+from app.config import BACKEND_DIR, settings
 from app.database import SessionLocal
 from app.models.entities import Ticket, Customer, OrderRecord, AgentPolicyConfig
+from app.services.agent.policy_rules import (
+    evaluate_confidence_routing,
+    apply_confidence_note,
+    LOW_CONFIDENCE_NOTE,
+)
 from app.services.agent.tools import (
     ToolContext,
     lookup_customer_profile,
@@ -32,6 +37,8 @@ def evaluate_conversation_guardrails():
     db = SessionLocal()
     passed = 0
     total = len(cases)
+    prev_dry_run = settings.DRY_RUN
+    settings.DRY_RUN = False
 
     print("=" * 115)
     print("DESKPILOT CONVERSATION BRAIN & GUARDRAILS EVALUATION")
@@ -254,12 +261,62 @@ def evaluate_conversation_guardrails():
                     status = "FAIL"
                     detail = f"Duplicate charge refund failed: {res}"
 
+            elif tc_id == "CONV-16":
+                base_reply = "Threadora offers a 7-day return window for unworn items."
+                checked = apply_confidence_note(base_reply, 0.78)
+                routing = evaluate_confidence_routing(0.78, tc["message"])
+                if routing["action"] == "answer_normally" and LOW_CONFIDENCE_NOTE not in checked:
+                    detail = "Score >= 0.60 answered cleanly with no uncertainty note"
+                else:
+                    status = "FAIL"
+                    detail = f"Unexpected note/routing at 0.78: {routing}"
+
+            elif tc_id == "CONV-17":
+                base_reply = "Bespoke alterations are usually handled case-by-case."
+                checked = apply_confidence_note(base_reply, 0.42)
+                if LOW_CONFIDENCE_NOTE in checked:
+                    detail = "Score < 0.60 appended uncertainty disclaimer cleanly"
+                else:
+                    status = "FAIL"
+                    detail = f"Missing uncertainty note in reply: {checked}"
+
+            elif tc_id == "CONV-18":
+                routing = evaluate_confidence_routing(0.35, tc["message"])
+                if (
+                    routing["action"] == "escalate_human"
+                    and routing["priority"] == "P2"
+                    and routing["priorityLabel"] == "High"
+                    and routing["topic"] == "Needs Human Review"
+                    and "connect you with an agent" in routing["reply"].lower()
+                ):
+                    detail = "Score < 0.50 + risk keyword escalated (High / Needs Human Review)"
+                else:
+                    status = "FAIL"
+                    detail = f"Risk escalation failed: {routing}"
+
+            elif tc_id == "CONV-19":
+                routing = evaluate_confidence_routing(0.55, tc["message"])
+                if routing["action"] == "answer_with_uncertainty" and routing["uncertaintyNote"] == LOW_CONFIDENCE_NOTE:
+                    detail = "Band 0.50-0.60 routed to answer_with_uncertainty"
+                else:
+                    status = "FAIL"
+                    detail = f"Band 0.50-0.60 failed: {routing}"
+
+            elif tc_id == "CONV-20":
+                routing = evaluate_confidence_routing(0.72, tc["message"])
+                if routing["action"] == "answer_normally" and routing["uncertaintyNote"] is None:
+                    detail = "Band >= 0.60 routed to answer_normally"
+                else:
+                    status = "FAIL"
+                    detail = f"Band >= 0.60 failed: {routing}"
+
             if status == "PASS":
                 passed += 1
 
             print(f"{tc_id:<10} | {name:<30} | {lang:<8} | {status:<8} | {detail:<50}")
 
     finally:
+        settings.DRY_RUN = prev_dry_run
         db.close()
 
     print("=" * 115)

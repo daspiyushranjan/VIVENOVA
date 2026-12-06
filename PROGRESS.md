@@ -198,3 +198,27 @@
     - Added 26 table-driven/integration tests in `backend/tests/test_loop7.py` (`FakeLLMProvider`) + 3 new agent guardrail eval scenarios (`CONV-13..15`)
     - Verified all 5 browser scenarios across live Customer + Admin sessions without refresh
     - Final Verification: `npm run test:all` (88/88 pytest + Vite build), `npm run eval:all` (4/4 suites: RAG 22/22 & 9/9 & 3/3, Agent 15/15, Triage 95%/90%/100%/85%, Console 6/6), and latency benchmark (`p50: 2.38s, p95: 11.88s`) passing green
+
+- [x] **Loop 8: Security Hardening**
+  - [x] Task 1: Prompt Injection & Deterministic Action Authorization (`backend/app/services/agent/action_authorizer.py`, `tools.py`, `agent.py`):
+    - Added `authorize_proposed_action()` gating refunds, cancellations, exchanges, warranty claims, payment syncs, and human escalations against `policy_rules.py` and fresh DB `OrderRecord` rows
+    - Added `detect_prompt_injection()` regex/keyword blocklist (`ignore previous instructions`, `system:`, `forget your instructions`, `set role/permissions`, etc.) blocking execution and escalating immediately to human review (`Human Requested` + `security_blocked` event)
+    - Added 5 pytest cases in `backend/tests/test_action_authorizer.py`
+  - [x] Task 2: Dry-Run Simulation Mode (`config.py`, `.env.example`, `backend/.env.example`, `tools.py`, `orders.py`, `tickets.py`, `state_service.py`, UI):
+    - Added `DRY_RUN=true` default setting with `[SIMULATED]` logging and zero DB mutations across financial/order actions; exposes `dryRun` in `/api/state` and `/api/health`
+    - Added yellow `DEMO MODE` badge top-right of Admin & Storefront action cards when `state.dryRun` is `true` (`conftest.py` & `eval_agent.py` default `DRY_RUN=False` except inside dry-run tests)
+  - [x] Task 3: PII Redaction Before LLM Calls (`backend/app/utils/pii_redactor.py`, `prompts.py`, `retriever.py`, `triage.py`, `copilot.py`, `agent.py`, `main.py`, `tools.py`):
+    - Redacts Email, Indian Phone (`+91`), UPI IDs, 16-digit Credit Cards, and 12-digit Aadhaar numbers before every LLM prompt, RAG query, trace log, and application logger (`PIIRedactingLogFilter`)
+    - Added reversible `redact_with_map()` / `restore()` utilities and 6 pytest tests in `backend/tests/test_pii_redactor.py`
+  - [x] Task 4: Idempotency Keys (`IdempotencyLog` in `entities.py`, `database.py`, `orders.py`):
+    - Added `idempotency_log` table and 24-hour idempotency enforcement on `POST /api/orders/{order_id}/refund` and `PATCH /api/orders/{order_id}` (missing `idempotency_key` rejected with HTTP `422`)
+    - Added 6 dry-run & idempotency pytest cases in `backend/tests/test_dry_run_and_idempotency.py`
+  - [x] Task 5: Strict RBAC Verification (`routers/deps.py`, `routers/orders.py`, `tests/test_rbac.py`):
+    - Enforced strict admin-only (`role == "admin"`) access via `require_strict_admin` on `POST /api/orders/{order_id}/refund` (`403` for `agent` & `customer`)
+    - Added 9 RBAC isolation tests in `backend/tests/test_rbac.py`
+  - [x] Task 6 & 7: Confidence Thresholds, Fallback Routing & Source Attribution UI (`policy_rules.py`, `agent.py`, `copilot.py`, `state_service.py`, `StorefrontWebsite.tsx`, `DeskPilotAdmin.tsx`):
+    - Appends uncertainty disclaimer (`"I'm not fully certain — please confirm with our support team."`) when `0 < top_score < 0.60`
+    - Routes queries with `top_score < 0.50` + risk keywords (`money`, `refund`, `payment`, `eligible`, `legal`, `account`, `fraud`) to `Human Requested` (`P2`/`High`, `Needs Human Review`)
+    - Renders collapsible `Source` citations (`fileName`, page number, `score` 0.00–1.00) under AI messages and copilot suggestions when `score > 0`, and hides Sources when none retrieved
+    - Added 5 confidence/fallback scenarios (`CONV-16..20`) to `conversation_eval.json` & `eval_agent.py`
+  - [x] Verification: `npm run test:all` (114/114 pytest + Vite build passing) and all 4 eval suites passing (`eval:rag` 22/22, 9/9, 3/3; `eval:agent` 20/20; `eval:triage` 95.0%/95.0%/100.0%/75.0%; `eval:console` 6/6 after RPM cooldown)

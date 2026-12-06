@@ -2,6 +2,7 @@ import re
 from typing import List, Optional
 from sqlalchemy.orm import Session
 from app.models.entities import Ticket, Customer, OrderRecord, Message, CompanyPolicy, KnowledgeArticle, AgentPolicyConfig
+from app.utils.pii_redactor import redact
 
 def build_system_instruction(db: Session, policy_config: AgentPolicyConfig) -> str:
     """
@@ -72,13 +73,13 @@ def build_user_context_prompt(
     orders: List[OrderRecord],
     messages: List[Message]
 ) -> str:
-    """Formats ticket metadata, customer orders summary, and conversation transcript for the LLM."""
+    """Formats ticket metadata, customer orders summary, and PII-redacted conversation transcript for the LLM."""
     customer_info = (
-        f"Customer: {customer.name} ({customer.email}, ID: {customer.id})\n"
+        f"Customer: {customer.name} ({redact(customer.email)}, ID: {customer.id})\n"
         f"Segment: {customer.segment} | Lifetime Value: ₹{customer.lifetime_value_inr} | Orders Count: {customer.orders_count}\n"
-        f"Address: {customer.address}"
+        f"Address: {redact(customer.address or '')}"
         if customer else
-        f"Customer: {ticket.customer_name} ({ticket.customer_email}, ID: {ticket.customer_id})"
+        f"Customer: {ticket.customer_name} ({redact(ticket.customer_email)}, ID: {ticket.customer_id})"
     )
 
     orders_lines = []
@@ -88,13 +89,13 @@ def build_user_context_prompt(
         )
     orders_block = "\n".join(orders_lines) if orders_lines else "No orders on file."
 
-    # Trim history to last 10 messages for lower latency and token overhead
+    # Trim history to last 10 messages for lower latency and token overhead; redact PII before LLM context
     recent_msgs = messages[-10:] if len(messages) > 10 else messages
     transcript_lines = []
     for m in recent_msgs:
         ts = m.created_at.strftime("%H:%M") if m.created_at else ""
         role_label = "Customer" if m.role == "customer" else ("DeskPilot AI" if m.role == "gemini_agent" else "Admin")
-        transcript_lines.append(f"[{ts}] {role_label} ({m.author_name}): {m.body}")
+        transcript_lines.append(f"[{ts}] {role_label} ({m.author_name}): {redact(m.body)}")
     transcript = "\n".join(transcript_lines) if transcript_lines else "No messages yet."
 
     # Check whether customer has specified an order ID yet when they have >= 2 orders
@@ -135,7 +136,7 @@ Customer Orders Summary:
 {orders_block}
 
 Ticket Metadata:
-ID: {ticket.id} | Subject: {ticket.subject} | Topic: {ticket.topic} | Order: {ticket.order_id or 'Not specified'} | Priority: {ticket.priority} | Status: {ticket.status}
+ID: {ticket.id} | Subject: {redact(ticket.subject)} | Topic: {ticket.topic} | Order: {ticket.order_id or 'Not specified'} | Priority: {ticket.priority} | Status: {ticket.status}
 
 Conversation Transcript:
 {transcript}

@@ -1727,8 +1727,15 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
               {/* Pending Approval Box (when refund > cap) */}
               {activeTicket.pendingApproval && (
                 <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-4 space-y-3">
-                  <div className="text-[11px] font-semibold text-[#F5B74B]">
-                    REFUND APPROVAL REQUIRED
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-[#F5B74B]">
+                      REFUND APPROVAL REQUIRED
+                    </span>
+                    {state.dryRun && (
+                      <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded bg-amber-400/20 text-amber-300 border border-amber-400/40">
+                        DEMO MODE
+                      </span>
+                    )}
                   </div>
                   <div className="text-xs text-zinc-200 leading-relaxed">
                     Gemini queued a{' '}
@@ -1765,9 +1772,16 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
               <div className="bg-[#191B1F] border border-white/[0.08] rounded-xl p-4 space-y-3">
                 <div className="flex items-center justify-between text-[11px] font-medium">
                   <span className="text-zinc-400">✦ AI SUGGESTED REPLY</span>
-                  <span className="text-emerald-400">
-                    {activeTicket.aiSuggestedReply ? 'READY' : 'STANDBY'}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    {state.dryRun && (
+                      <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded bg-amber-400/20 text-amber-300 border border-amber-400/40">
+                        DEMO MODE
+                      </span>
+                    )}
+                    <span className="text-emerald-400">
+                      {activeTicket.aiSuggestedReply ? 'READY' : 'STANDBY'}
+                    </span>
+                  </div>
                 </div>
 
                 {activeTicket.aiSuggestedReply ? (
@@ -1793,6 +1807,30 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
                         {activeTicket.aiSuggestedConfidence ?? 98}% confidence
                       </span>
                     </div>
+
+                    {activeTicket.aiSuggestedCitations &&
+                      activeTicket.aiSuggestedCitations.some((c) => c.score > 0) && (
+                        <details className="rounded-lg bg-[#111214] border border-white/[0.06] px-2.5 py-1.5 text-[11px] text-zinc-400">
+                          <summary className="cursor-pointer select-none font-medium text-zinc-300">
+                            Source ({activeTicket.aiSuggestedCitations.filter((c) => c.score > 0).length})
+                          </summary>
+                          <div className="mt-1.5 space-y-1">
+                            {activeTicket.aiSuggestedCitations
+                              .filter((c) => c.score > 0)
+                              .map((cit, i) => (
+                                <div key={i} className="flex items-center justify-between gap-2 font-mono text-[10px]">
+                                  <span className="truncate text-zinc-300">
+                                    {cit.fileName}
+                                    {cit.pageNumber ? ` · p. ${cit.pageNumber}` : ''}
+                                  </span>
+                                  <span className="shrink-0 text-amber-300 tabular-nums">
+                                    {cit.score.toFixed(2)}
+                                  </span>
+                                </div>
+                              ))}
+                          </div>
+                        </details>
+                      )}
 
                     <div className="grid grid-cols-2 gap-2 pt-1">
                       <button

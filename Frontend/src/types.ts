@@ -72,6 +72,13 @@ export interface ToolSummaryChip {
   label: string;
 }
 
+export interface PolicyCitationMeta {
+  fileName: string;
+  pageNumber?: number | null;
+  section?: string | null;
+  score: number;
+}
+
 export interface TicketMessage {
   id: string;
   role: MessageAuthorRole;
@@ -79,6 +86,7 @@ export interface TicketMessage {
   body: string;
   createdAt: string;
   toolChips?: ToolSummaryChip[];
+  citations?: PolicyCitationMeta[] | null;
 }
 
 export interface AgentTraceStep {
@@ -130,6 +138,7 @@ export interface Ticket {
   aiSuggestedReply: string | null;
   aiSuggestedConfidence: number | null;
   aiGroundedSources: number;
+  aiSuggestedCitations?: PolicyCitationMeta[] | null;
   pendingApproval: PendingApproval | null;
   resolvedAt?: string | null;
   resolvedBy?: 'ai' | 'human' | null;
@@ -274,5 +283,6 @@ export interface DeskState {
   companyPolicies: CompanyPolicy[];
   notifications: AdminNotification[];
   policy: AgentPolicyConfig;
+  dryRun?: boolean;
   analyticsSummary?: AnalyticsSummary;
 }

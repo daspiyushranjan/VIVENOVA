@@ -95,6 +95,7 @@ export const StorefrontWebsite: React.FC<StorefrontWebsiteProps> = ({
   const [sendingReply, setSendingReply] = useState(false);
   const [escalatingId, setEscalatingId] = useState<string | null>(null);
   const [supportWarning, setSupportWarning] = useState<string | null>(null);
+  const [expandedSources, setExpandedSources] = useState<Record<string, boolean>>({});
   const [csatRating, setCsatRating] = useState<number>(0);
   const [csatComment, setCsatComment] = useState<string>('');
   const [submittingCsat, setSubmittingCsat] = useState(false);
@@ -837,22 +838,29 @@ export const StorefrontWebsite: React.FC<StorefrontWebsiteProps> = ({
                         </h3>
                       </div>
 
-                      {!activeTicket.humanRequested &&
-                        activeTicket.status !== 'Resolved' && (
-                          <button
-                            type="button"
-                            disabled={escalatingId === activeTicket.id}
-                            onClick={() => handleEscalateToHuman(activeTicket.id)}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-stone-800 bg-stone-100 hover:bg-stone-200 border border-stone-300 rounded-lg transition-colors whitespace-nowrap"
-                          >
-                            <Headphones className="h-3.5 w-3.5" />
-                            <span>
-                              {escalatingId === activeTicket.id
-                                ? 'Connecting Human...'
-                                : 'Not satisfied? Ask for human assistance'}
-                            </span>
-                          </button>
+                      <div className="flex items-center gap-2">
+                        {state.dryRun && (
+                          <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded bg-amber-100 text-amber-800 border border-amber-300">
+                            DEMO MODE
+                          </span>
                         )}
+                        {!activeTicket.humanRequested &&
+                          activeTicket.status !== 'Resolved' && (
+                            <button
+                              type="button"
+                              disabled={escalatingId === activeTicket.id}
+                              onClick={() => handleEscalateToHuman(activeTicket.id)}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-stone-800 bg-stone-100 hover:bg-stone-200 border border-stone-300 rounded-lg transition-colors whitespace-nowrap"
+                            >
+                              <Headphones className="h-3.5 w-3.5" />
+                              <span>
+                                {escalatingId === activeTicket.id
+                                  ? 'Connecting Human...'
+                                  : 'Not satisfied? Ask for human assistance'}
+                              </span>
+                            </button>
+                          )}
+                      </div>
                     </div>
 
                     {activeTicket.humanRequested && (
@@ -904,6 +912,43 @@ export const StorefrontWebsite: React.FC<StorefrontWebsiteProps> = ({
                                 ))}
                               </div>
                             )}
+                            {m.role === 'gemini_agent' &&
+                              m.citations &&
+                              m.citations.some((c) => c.score > 0) && (() => {
+                                const validCitations = m.citations.filter((c) => c.score > 0);
+                                const isOpen = !!expandedSources[m.id];
+                                return (
+                                  <div className="mt-1.5 max-w-[85%]">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedSources((prev) => ({
+                                          ...prev,
+                                          [m.id]: !prev[m.id],
+                                        }))
+                                      }
+                                      className="text-[11px] font-medium text-stone-500 hover:text-stone-800 underline underline-offset-2"
+                                    >
+                                      {isOpen ? 'Hide Source' : `Source (${validCitations.length})`}
+                                    </button>
+                                    {isOpen && (
+                                      <div className="mt-1 rounded-lg border border-stone-200 bg-white px-3 py-2 text-[11px] text-stone-600 space-y-1">
+                                        {validCitations.map((cit, idx) => (
+                                          <div key={idx} className="flex items-center justify-between gap-3 font-mono">
+                                            <span className="truncate text-stone-700">
+                                              {cit.fileName}
+                                              {cit.pageNumber ? ` · p. ${cit.pageNumber}` : ''}
+                                            </span>
+                                            <span className="shrink-0 text-amber-700 tabular-nums">
+                                              score {cit.score.toFixed(2)}
+                                            </span>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                           </div>
                         );
                       })}

@@ -99,6 +99,7 @@ class Ticket(Base):
     ai_suggested_reply = Column(Text, nullable=True)
     ai_suggested_confidence = Column(Integer, nullable=True)
     ai_grounded_sources = Column(Integer, default=0, nullable=False)
+    ai_suggested_citations_json = Column(Text, nullable=True)
     pending_approval_json = Column(Text, nullable=True)
     topic_locked = Column(Boolean, default=False, nullable=False)
     priority_locked = Column(Boolean, default=False, nullable=False)
@@ -129,6 +130,7 @@ class Message(Base):
     author_name = Column(String(128), nullable=False)
     body = Column(Text, nullable=False)
     tool_chips_json = Column(Text, nullable=True)  # JSON array of { toolName, label }
+    citations_json = Column(Text, nullable=True)  # JSON array of { fileName, title, pageNumber, section, score }
     created_at = Column(DateTime, default=utc_now, nullable=False)
 
     ticket = relationship("Ticket", back_populates="messages")
@@ -212,6 +214,15 @@ class KnowledgeGap(Base):
     last_seen = Column(DateTime, default=utc_now, nullable=False)
     count = Column(Integer, default=1, nullable=False)
     status = Column(String(32), default="open", nullable=False)  # 'open', 'resolved', 'dismissed'
+
+
+class IdempotencyLog(Base):
+    __tablename__ = "idempotency_log"
+
+    key = Column(String(128), primary_key=True)
+    endpoint = Column(String(128), nullable=False)
+    result_json = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
 
 
 class CompanyPolicy(Base):

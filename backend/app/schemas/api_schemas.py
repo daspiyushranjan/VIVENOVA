@@ -87,3 +87,20 @@ class UpdateCompanyPolicyRequest(BaseModel):
     summary: Optional[str] = None
     content: Optional[str] = None
     enabledForAutomation: Optional[bool] = None
+
+class ProcessRefundRequest(BaseModel):
+    idempotency_key: str = Field(..., min_length=1, max_length=128)
+    amountInr: int = Field(..., gt=0)
+    reasonCode: Optional[str] = Field("DUPLICATE_CHARGE", max_length=64)
+    reason: Optional[str] = Field(None, max_length=500)
+    ticketId: Optional[str] = Field(None, max_length=64)
+
+class UpdateOrderRequest(BaseModel):
+    idempotency_key: str = Field(..., min_length=1, max_length=128)
+    orderStatus: Optional[str] = Field(None, max_length=64)
+    paymentStatus: Optional[str] = Field(None, max_length=64)
+    trackingCode: Optional[str] = Field(None, max_length=64)
+
+class CancelOrderRequest(BaseModel):
+    reason: Optional[str] = Field(None, max_length=500)
+    idempotency_key: Optional[str] = Field(None, max_length=128)

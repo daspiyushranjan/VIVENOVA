@@ -45,3 +45,13 @@ def require_admin(
             detail="Admin credentials required."
         )
     return user
+
+def require_strict_admin(
+    user: User = Depends(require_auth)
+) -> User:
+    if user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Strict admin role required for direct financial actions."
+        )
+    return user

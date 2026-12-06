@@ -6,6 +6,7 @@ from pydantic import BaseModel
 
 from app.rag.chroma import chroma_mgr
 from app.services.llm.factory import get_llm_provider
+from app.utils.pii_redactor import redact
 
 logger = logging.getLogger(__name__)
 
@@ -69,14 +70,15 @@ def _normalize_query_cached(provider_id: int, query: str) -> str:
 def normalize_query_llm(query: str) -> str:
     """
     Translates/normalizes a Hindi or Hinglish query to an English search query
-    suitable for policy retrieval, using an in-memory LRU cache.
+    suitable for policy retrieval, using an in-memory LRU cache (with PII redacted).
     """
+    safe_q = redact(query.strip())
     try:
         llm = get_llm_provider()
-        return _normalize_query_cached(id(llm), query.strip())
+        return _normalize_query_cached(id(llm), safe_q)
     except Exception as e:
         logger.warning(f"Query normalization failed: {e}")
-        return query
+        return safe_q
 
 
 @lru_cache(maxsize=256)

@@ -8,7 +8,7 @@ from app.services.sla import calculate_sla_due_at
 from app.models.entities import (
     User, Customer, Product, OrderRecord, Ticket, Message,
     AgentTrace, KnowledgeArticle, KnowledgeArticleVersion, KnowledgeGap,
-    CompanyPolicy, AdminNotification, AgentPolicyConfig, TicketEvent
+    IdempotencyLog, CompanyPolicy, AdminNotification, AgentPolicyConfig, TicketEvent
 )
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -31,6 +31,7 @@ def seed():
 
     try:
         # Clean existing tables
+        db.query(IdempotencyLog).delete()
         db.query(TicketEvent).delete()
         db.query(AgentTrace).delete()
         db.query(Message).delete()

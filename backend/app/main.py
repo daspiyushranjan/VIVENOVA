@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -6,9 +7,15 @@ from app.config import settings
 from app.database import init_db
 from app.services.sla_monitor import sla_monitor_task
 from app.services.startup_check import get_health_status, run_startup_self_check
+from app.utils.pii_redactor import PIIRedactingLogFilter
 from app.routers import (
     auth, state, tickets, orders, knowledge, policy, notifications, websocket, analytics
 )
+
+# Attach PII redaction filter to all DeskPilot loggers
+_pii_filter = PIIRedactingLogFilter()
+logging.getLogger("deskpilot").addFilter(_pii_filter)
+logging.getLogger("uvicorn").addFilter(_pii_filter)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):

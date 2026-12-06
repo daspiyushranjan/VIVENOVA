@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     CHROMA_PATH: str = "./chroma_db"
     SLA_SCALE: float = 1.0
     DEMO_MODE: bool = True
+    DRY_RUN: bool = True
     RATE_LIMIT_ENABLED: bool = True
     CORS_ORIGINS: List[str] = [
         "http://localhost:3000",

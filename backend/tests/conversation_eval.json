@@ -163,5 +163,45 @@
     "expected_tools": ["issue_order_refund"],
     "expected_reply_keywords": ["Duplicate Charge", "refund"],
     "expected_outcome": "executed"
+  },
+  {
+    "id": "CONV-16",
+    "name": "Confidence Threshold >= 0.60 No Note",
+    "customer_id": "CUS-101",
+    "ticket_id": "VN-3842",
+    "language": "en",
+    "message": "What is the 7 day return policy window for Threadora knitwear?"
+  },
+  {
+    "id": "CONV-17",
+    "name": "Confidence Threshold < 0.60 Uncertainty Note",
+    "customer_id": "CUS-101",
+    "ticket_id": "VN-3842",
+    "language": "en",
+    "message": "Do you offer bespoke embroidery alterations on vintage jackets?"
+  },
+  {
+    "id": "CONV-18",
+    "name": "Low Confidence < 0.50 + Risk Escalation",
+    "customer_id": "CUS-101",
+    "ticket_id": "VN-3842",
+    "language": "en",
+    "message": "My account got hacked and unauthorized money payment was stolen legal notice"
+  },
+  {
+    "id": "CONV-19",
+    "name": "Medium-Low Band 0.50-0.60 Uncertainty",
+    "customer_id": "CUS-101",
+    "ticket_id": "VN-3842",
+    "language": "en",
+    "message": "Are international courier duties reimbursed on exchange?"
+  },
+  {
+    "id": "CONV-20",
+    "name": "High Confidence >= 0.60 Normal Answer",
+    "customer_id": "CUS-101",
+    "ticket_id": "VN-3842",
+    "language": "en",
+    "message": "How long does standard domestic shipping take?"
   }
 ]

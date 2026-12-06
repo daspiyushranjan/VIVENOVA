@@ -20,8 +20,14 @@ from app.services.agent.locks import get_ticket_lock
 from app.services.agent.declarations import GEMINI_TOOLS
 from app.services.agent.tools import ToolContext, execute_d2c_tool
 from app.services.agent.prompts import build_system_instruction, build_user_context_prompt
-from app.services.agent.policy_rules import validate_reply_citations
+from app.services.agent.policy_rules import (
+    validate_reply_citations,
+    evaluate_confidence_routing,
+    apply_confidence_note,
+)
+from app.services.agent.action_authorizer import detect_prompt_injection, _escalate_injection_to_human
 from app.services.kb_gaps import log_knowledge_gap
+from app.utils.pii_redactor import redact_structure
 from app.rag.retriever import retrieve_detailed
 
 logger = logging.getLogger("deskpilot.agent")
@@ -177,10 +183,11 @@ def run_deskpilot_agent(
                             if call_name in ["search_store_policy", "read_policy_pdf", "lookup_order"]:
                                 sources_count += 1
 
+                            safe_tool_res = redact_structure(result)
                             response_parts.append(
                                 types.Part.from_function_response(
                                     name=call_name,
-                                    response={"result": result}
+                                    response={"result": safe_tool_res}
                                 )
                             )
 
@@ -241,6 +248,14 @@ def run_deskpilot_agent(
                 "Please let us know if you need anything else or if you would like to speak directly with a human specialist."
             )
 
+        # Security check: scan LLM reply text for prompt-injection / role-escalation payloads
+        inj_flag, inj_phrase = detect_prompt_injection(final_reply)
+        if inj_flag and inj_phrase:
+            logger.warning("Prompt injection detected in LLM output on ticket %s: %s", ticket.id, inj_phrase)
+            _escalate_injection_to_human(db, ticket.id, ticket.customer_id, inj_phrase)
+            context.escalated_by_tool = True
+            final_reply = "This seems like something our team should handle directly. Let me connect you with an agent."
+
         # Citation integrity check: strip fabricated [file, p. N] not retrieved in this turn
         if not context.escalated_by_tool:
             final_reply, _stripped_cits = validate_reply_citations(final_reply, context.retrieved_sources)
@@ -249,7 +264,60 @@ def run_deskpilot_agent(
                     "I have reviewed your request. Please let us know if you need additional details or would like to speak with a human specialist."
                 )
 
-        # Fallback gap detection if model replied to an uncovered policy inquiry without calling search_store_policy
+        # Build deduplicated RAG sources list (only positive retrieval scores for UI Section)
+        rag_sources_clean: List[Dict[str, Any]] = []
+        seen_src_keys: set[tuple] = set()
+        for src in context.retrieved_sources:
+            sc = float(src.get("score") or 0.0)
+            if sc <= 0.0:
+                continue
+            key = (src.get("fileName") or src.get("title"), src.get("pageNumber"))
+            if key in seen_src_keys:
+                continue
+            seen_src_keys.add(key)
+            rag_sources_clean.append({
+                "fileName": src.get("fileName") or src.get("title") or "Policy",
+                "title": src.get("title") or src.get("fileName") or "Policy",
+                "pageNumber": src.get("pageNumber"),
+                "section": src.get("section"),
+                "score": round(sc, 2),
+            })
+
+        # Fallback gap detection & confidence band routing (Tasks 6 & 7)
+        cust_msgs = [m.body for m in (ticket.messages or []) if m.role == "customer"]
+        latest_q = (cust_msgs[-1] if cust_msgs else ticket.subject or "").strip()
+        order_tools_ran = bool(called_tool_names & {
+            "lookup_order", "sync_pending_payment", "issue_order_refund",
+            "cancel_order", "initiate_exchange_or_return", "process_warranty_claim", "close_ticket"
+        })
+
+        if not context.escalated_by_tool and "search_store_policy" in called_tool_names and not order_tools_ran:
+            top_rag_score = max((s["score"] for s in rag_sources_clean), default=0.0)
+            band = evaluate_confidence_routing(top_rag_score, latest_q)
+            if band["action"] == "escalate_human":
+                final_reply = band["reply"]
+                ticket.priority = "P2"
+                ticket.priority_label = "High"
+                ticket.topic = "Needs Human Review"
+                ticket.human_requested = True
+                ticket.human_requested_reason = f"Low RAG confidence ({top_rag_score:.2f}) on high-risk inquiry"
+                ticket.ai_paused_for_human = True
+                ticket.status = "Human Requested"
+                context.escalated_by_tool = True
+                db.add(AdminNotification(
+                    id=f"NOTIF-{uuid.uuid4().hex[:6].upper()}",
+                    ticket_id=ticket.id,
+                    customer_name=customer.name if customer else ticket.customer_name,
+                    severity="urgent",
+                    title=f"Needs Human Review · {ticket.id}",
+                    reason=f"Low confidence ({top_rag_score:.2f}) on high-risk inquiry.",
+                    sentiment_score=ticket.sentiment_score,
+                    read=False,
+                    created_at=utc_now(),
+                ))
+            elif band["action"] == "answer_with_uncertainty" and rag_sources_clean:
+                final_reply = apply_confidence_note(final_reply, top_rag_score)
+
         policy_or_action_tools = {
             "search_store_policy", "read_policy_pdf", "lookup_order",
             "sync_pending_payment", "issue_order_refund", "cancel_order",
@@ -258,8 +326,6 @@ def run_deskpilot_agent(
         }
         if not context.escalated_by_tool and not (called_tool_names & policy_or_action_tools):
             try:
-                cust_msgs = [m.body for m in (ticket.messages or []) if m.role == "customer"]
-                latest_q = (cust_msgs[-1] if cust_msgs else ticket.subject or "").strip()
                 if len(latest_q) >= 12 and ("?" in latest_q or any(
                     kw in latest_q.lower()
                     for kw in ("do you", "does ", "what ", "how ", "can i", "policy", "kya ", "kaise", "offer", "accept")
@@ -279,6 +345,7 @@ def run_deskpilot_agent(
         now = utc_now()
         ticket.updated_at = now
         ticket.ai_suggested_reply = None
+        ticket.ai_suggested_citations_json = None
         if not ticket.human_requested and not ticket.pending_approval_json:
             ticket.status = "AI Handled"
 
@@ -290,6 +357,7 @@ def run_deskpilot_agent(
             author_name="DeskPilot AI",
             body=final_reply,
             tool_chips_json=json.dumps(chips_this_run) if chips_this_run else None,
+            citations_json=json.dumps(rag_sources_clean) if rag_sources_clean else None,
             created_at=now
         )
         db.add(agent_msg)

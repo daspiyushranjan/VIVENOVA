@@ -11,6 +11,7 @@ from app.services.llm.factory import get_llm_provider
 from app.services.sla import recalculate_ticket_sla
 from app.services.realtime import manager, safe_broadcast
 from app.services.state_service import serialize_ticket, serialize_notification
+from app.utils.pii_redactor import redact
 
 logger = logging.getLogger("deskpilot.triage")
 
@@ -276,7 +277,7 @@ def triage_ticket_content(
     current_priority: str = "P3"
 ) -> Dict[str, Any]:
     """Calls Gemini LLM with structured schema, falling back to deterministic rules if needed."""
-    full_text = f"Subject: {subject}\nMessages:\n{messages_text}"
+    full_text = redact(f"Subject: {subject}\nMessages:\n{messages_text}")
     
     prompt = f"""You are DeskPilot's intelligent support triage & sentiment engine for Threadora (an Indian D2C apparel brand).
 Analyze this customer ticket thread and produce a structured triage classification.

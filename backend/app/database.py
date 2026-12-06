@@ -50,10 +50,16 @@ def init_db():
                     ("csat_comment", "TEXT"),
                     ("csat_at", "DATETIME"),
                     ("is_historical", "BOOLEAN DEFAULT 0"),
+                    ("ai_suggested_citations_json", "TEXT"),
                 ]
                 for col_name, col_type in cols_to_add:
                     if col_name not in existing_cols:
                         conn.execute(text(f"ALTER TABLE tickets ADD COLUMN {col_name} {col_type}"))
+
+                msg_res = conn.execute(text("PRAGMA table_info(messages)")).fetchall()
+                msg_cols = {row[1] for row in msg_res}
+                if "citations_json" not in msg_cols:
+                    conn.execute(text("ALTER TABLE messages ADD COLUMN citations_json TEXT"))
 
                 order_res = conn.execute(text("PRAGMA table_info(orders)")).fetchall()
                 order_cols = {row[1] for row in order_res}
