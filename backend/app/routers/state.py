@@ -1,5 +1,6 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
+from app.config import settings
 from app.database import get_db
 from app.models.entities import User
 from app.services.state_service import build_state
@@ -26,6 +27,11 @@ def reset_demo(
     user: User = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
+    if not settings.DEMO_MODE:
+        raise HTTPException(
+            status_code=403,
+            detail="Demo reset is disabled when DEMO_MODE is false."
+        )
     seed()
     # Re-fetch user in new session
     refreshed_user = db.query(User).filter(User.id == user.id).first()

@@ -178,6 +178,7 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
   const [runningAiId, setRunningAiId] = useState<string | null>(null);
   const [scoringSentimentId, setScoringSentimentId] = useState<string | null>(null);
   const [triagingAll, setTriagingAll] = useState(false);
+  const [resettingDemo, setResettingDemo] = useState(false);
   const [slaTick, setSlaTick] = useState(0);
 
   useEffect(() => {
@@ -365,11 +366,16 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
 
   const handleSendHumanReply = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeTicket || !adminReply.trim()) return;
+    if (!activeTicket || !adminReply.trim() || sendingReply) return;
     setSendingReply(true);
+    setAdminError(null);
     try {
       await onSendAdminReply(activeTicket.id, adminReply.trim());
       setAdminReply('');
+    } catch (err) {
+      setAdminError(
+        err instanceof Error ? err.message : 'Failed to send reply.'
+      );
     } finally {
       setSendingReply(false);
     }
@@ -405,11 +411,17 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
 
   const handleSavePolicyForm = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingPolicy) return;
     setSavingPolicy(true);
+    setAdminError(null);
     try {
       await onUpdatePolicy(policyForm);
       setNotice('Automation rules saved.');
       setTimeout(() => setNotice(null), 3000);
+    } catch (err) {
+      setAdminError(
+        err instanceof Error ? err.message : 'Failed to save automation policy.'
+      );
     } finally {
       setSavingPolicy(false);
     }
@@ -418,14 +430,21 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
   const handleCreateKbSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!kbTitle.trim() || !kbContent.trim()) return;
-    await onCreateKb({
-      title: kbTitle,
-      category: kbCategory,
-      summary: kbTitle,
-      content: kbContent,
-    });
-    setKbTitle('');
-    setKbContent('');
+    setAdminError(null);
+    try {
+      await onCreateKb({
+        title: kbTitle,
+        category: kbCategory,
+        summary: kbTitle,
+        content: kbContent,
+      });
+      setKbTitle('');
+      setKbContent('');
+    } catch (err) {
+      setAdminError(
+        err instanceof Error ? err.message : 'Failed to create knowledge rule.'
+      );
+    }
   };
 
   const handleUploadPdfSubmit = async (e: React.FormEvent) => {
@@ -653,11 +672,27 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
         <div className="flex flex-col items-center gap-2">
           <button
             type="button"
-            onClick={onResetDemo}
+            disabled={resettingDemo}
+            onClick={async () => {
+              if (resettingDemo) return;
+              setResettingDemo(true);
+              setAdminError(null);
+              try {
+                await onResetDemo();
+                setNotice('Demo database reset to fresh state.');
+                setTimeout(() => setNotice(null), 3500);
+              } catch (err) {
+                setAdminError(
+                  err instanceof Error ? err.message : 'Failed to reset demo.'
+                );
+              } finally {
+                setResettingDemo(false);
+              }
+            }}
             title="Reset Demo Data"
-            className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.04] transition-colors"
+            className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.04] transition-colors disabled:opacity-50"
           >
-            <RotateCcw className="h-4 w-4" />
+            <RotateCcw className={`h-4 w-4 ${resettingDemo ? 'animate-spin' : ''}`} />
           </button>
           <button
             type="button"
@@ -746,7 +781,12 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
                   </div>
                 </div>
 
-                {openTickets.map((t) => {
+                {openTickets.length === 0 ? (
+                  <div className="px-2 py-3 text-xs text-zinc-500">
+                    No open conversations match your filter.
+                  </div>
+                ) : (
+                  openTickets.map((t) => {
                   const selected = activeTicket?.id === t.id;
                   const priorityColor =
                     t.priority === 'P1'
@@ -818,7 +858,8 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
                       </div>
                     </button>
                   );
-                })}
+                  })
+                )}
               </div>
 
               {/* RESOLVED Section */}
@@ -829,7 +870,12 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
                     {resolvedTickets.length}
                   </span>
                 </div>
-                {resolvedTickets.map((t) => {
+                {resolvedTickets.length === 0 ? (
+                  <div className="px-2 py-3 text-xs text-zinc-500">
+                    No resolved conversations yet.
+                  </div>
+                ) : (
+                  resolvedTickets.map((t) => {
                   const selected = activeTicket?.id === t.id;
                   return (
                     <button
@@ -860,7 +906,8 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
                       </div>
                     </button>
                   );
-                })}
+                  })
+                )}
               </div>
             </div>
           </div>
@@ -1248,6 +1295,7 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
                 >
                   <input
                     type="text"
+                    maxLength={4000}
                     value={adminReply}
                     onChange={(e) => setAdminReply(e.target.value)}
                     placeholder={`Reply to ${activeTicket.customerName} as ${user.name}...`}
@@ -2478,7 +2526,14 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/[0.06] text-xs">
-                {state.orders.map((o) => (
+                {state.orders.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-8 px-4 text-center text-zinc-500">
+                      No orders found yet.
+                    </td>
+                  </tr>
+                ) : (
+                  state.orders.map((o) => (
                   <tr key={o.id} className="hover:bg-white/[0.02]">
                     <td className="py-3 px-4 font-mono font-medium text-[#F5B74B]">
                       {o.id}
@@ -2509,7 +2564,8 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
                       {formatInr(o.totalInr)}
                     </td>
                   </tr>
-                ))}
+                  ))
+                )}
               </tbody>
             </table>
           </div>

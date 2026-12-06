@@ -318,6 +318,7 @@ def run_full_ingestion(source_dir: Optional[str] = None, force: bool = False):
         index_manual_articles(db_session=db)
 
         # Clean up deleted files from manifest
+        os.makedirs(POLICIES_DIR, exist_ok=True)
         manifest = load_manifest()
         stored_files = set(os.listdir(POLICIES_DIR))
         to_delete = []

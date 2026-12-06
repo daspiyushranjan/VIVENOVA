@@ -1,40 +1,40 @@
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 
 class LoginRequest(BaseModel):
-    email: str
-    password: str
+    email: str = Field(..., min_length=3, max_length=255)
+    password: str = Field(..., min_length=1, max_length=256)
 
 class RegisterRequest(BaseModel):
-    name: str
-    email: str
-    password: str
-    address: Optional[str] = None
+    name: str = Field(..., min_length=1, max_length=128)
+    email: str = Field(..., min_length=3, max_length=255)
+    password: str = Field(..., min_length=4, max_length=256)
+    address: Optional[str] = Field(None, max_length=500)
 
 class CreateTicketRequest(BaseModel):
-    subject: str
-    message: str
-    orderId: Optional[str] = None
-    topic: Optional[str] = None
+    subject: str = Field(..., min_length=1, max_length=255)
+    message: str = Field(..., min_length=1, max_length=4000)
+    orderId: Optional[str] = Field(None, max_length=64)
+    topic: Optional[str] = Field(None, max_length=128)
 
 class ReplyTicketRequest(BaseModel):
-    body: str
+    body: str = Field(..., min_length=1, max_length=4000)
 
 class UpdateTicketRequest(BaseModel):
-    status: Optional[str] = None
-    priority: Optional[str] = None
-    topic: Optional[str] = None
+    status: Optional[str] = Field(None, max_length=32)
+    priority: Optional[str] = Field(None, max_length=16)
+    topic: Optional[str] = Field(None, max_length=128)
     aiPausedForHuman: Optional[bool] = None
-    assignedTo: Optional[str] = None
+    assignedTo: Optional[str] = Field(None, max_length=128)
 
 class RequestHumanRequest(BaseModel):
-    reason: Optional[str] = None
+    reason: Optional[str] = Field(None, max_length=1000)
 
 class RunAiRequest(BaseModel):
     mode: Optional[str] = "auto"  # 'auto', 'draft', 'send'
 
 class ApproveSuggestedRequest(BaseModel):
-    editedBody: Optional[str] = None
+    editedBody: Optional[str] = Field(None, max_length=4000)
 
 class ApprovalDecisionRequest(BaseModel):
     decision: str  # 'approve' | 'decline'

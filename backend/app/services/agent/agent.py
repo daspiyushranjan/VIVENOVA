@@ -115,6 +115,7 @@ def run_deskpilot_agent(
         final_reply = ""
         chips_this_run: List[Dict[str, str]] = []
         sources_count = 0
+        read_tool_cache: Dict[str, Any] = {}
 
         max_attempts = 2
         for attempt in range(max_attempts):
@@ -158,7 +159,13 @@ def run_deskpilot_agent(
                                     call_args = json.loads(call_args)
                                 except Exception:
                                     call_args = {}
-                            result, status, chip = execute_d2c_tool(context, call_name, call_args, step_num)
+                            cache_key = f"{call_name}:{json.dumps(call_args, sort_keys=True)}"
+                            if call_name in ("search_store_policy", "lookup_order", "lookup_customer_profile", "list_customer_orders") and cache_key in read_tool_cache:
+                                result, status, chip = read_tool_cache[cache_key]
+                            else:
+                                result, status, chip = execute_d2c_tool(context, call_name, call_args, step_num)
+                                if call_name in ("search_store_policy", "lookup_order", "lookup_customer_profile", "list_customer_orders"):
+                                    read_tool_cache[cache_key] = (result, status, chip)
 
                             if chip:
                                 chips_this_run.append(chip)

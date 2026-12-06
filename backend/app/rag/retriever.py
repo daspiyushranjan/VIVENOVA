@@ -1,6 +1,7 @@
 import re
 import logging
-from typing import List, Dict, Any, Optional
+from functools import lru_cache
+from typing import List, Dict, Any, Optional, Tuple
 from pydantic import BaseModel
 
 from app.rag.chroma import chroma_mgr
@@ -47,27 +48,42 @@ def detect_language(text: str) -> str:
         return "hinglish"
     return "english"
 
+@lru_cache(maxsize=256)
+def _normalize_query_cached(provider_id: int, query: str) -> str:
+    llm = get_llm_provider()
+    if id(llm) != provider_id:
+        return query
+    prompt = (
+        f"You are a customer support search query optimizer.\n"
+        f"Customer query: \"{query}\"\n"
+        f"If this query is in Hindi, Hinglish, or mixed language, rewrite it into a clear, concise English search phrase "
+        f"for retail fashion store policies (e.g., shipping, returns, warranty, cancellation, refunds).\n"
+        f"If it is already in clear English, return it as-is.\n"
+        f"Output ONLY the rewritten English query with no quotes, explanations, or punctuation."
+    )
+    rewritten = llm.generate_chat([{"role": "user", "content": prompt}])
+    cleaned = rewritten.strip().strip('"').strip("'")
+    return cleaned if cleaned else query
+
+
 def normalize_query_llm(query: str) -> str:
     """
     Translates/normalizes a Hindi or Hinglish query to an English search query
-    suitable for policy retrieval.
+    suitable for policy retrieval, using an in-memory LRU cache.
     """
     try:
         llm = get_llm_provider()
-        prompt = (
-            f"You are a customer support search query optimizer.\n"
-            f"Customer query: \"{query}\"\n"
-            f"If this query is in Hindi, Hinglish, or mixed language, rewrite it into a clear, concise English search phrase "
-            f"for retail fashion store policies (e.g., shipping, returns, warranty, cancellation, refunds).\n"
-            f"If it is already in clear English, return it as-is.\n"
-            f"Output ONLY the rewritten English query with no quotes, explanations, or punctuation."
-        )
-        rewritten = llm.generate_chat([{"role": "user", "content": prompt}])
-        cleaned = rewritten.strip().strip('"').strip("'")
-        return cleaned if cleaned else query
+        return _normalize_query_cached(id(llm), query.strip())
     except Exception as e:
         logger.warning(f"Query normalization failed: {e}")
         return query
+
+
+@lru_cache(maxsize=256)
+def _embed_single_cached(provider_id: int, text: str) -> Tuple[float, ...]:
+    llm = get_llm_provider()
+    vec = llm.embed_text(text)
+    return tuple(vec)
 
 def is_answerable(query: str, normalized_query: str, top_score: float, citations: List[Citation]) -> bool:
     """Determine whether the query can be confidently answered from the policy store."""
@@ -112,7 +128,11 @@ def retrieve_detailed(query: str, k: int = 4) -> Dict[str, Any]:
 
     llm = get_llm_provider()
     try:
-        query_embeddings = llm.embed_batch(queries_to_embed)
+        pid = id(llm)
+        if len(queries_to_embed) == 1:
+            query_embeddings = [list(_embed_single_cached(pid, queries_to_embed[0].strip()))]
+        else:
+            query_embeddings = [list(_embed_single_cached(pid, q.strip())) for q in queries_to_embed]
     except Exception as e:
         logger.error(f"Embedding failed for query: {e}")
         return {

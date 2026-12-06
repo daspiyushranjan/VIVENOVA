@@ -4,7 +4,7 @@ import json
 import logging
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models.entities import (
@@ -19,6 +19,7 @@ from app.services.state_service import (
     build_state, serialize_ticket, serialize_message, serialize_notification, serialize_ticket_event
 )
 from app.services.realtime import manager
+from app.services.rate_limit import rate_limiter, client_ip
 from app.services.agent.agent import run_deskpilot_agent, run_ticket_ai_async
 from app.services.copilot import generate_suggestion_async
 from app.services.sla import calculate_sla_due_at, recalculate_ticket_sla
@@ -51,9 +52,11 @@ def list_tickets(
 @router.post("")
 async def create_ticket(
     payload: CreateTicketRequest,
+    request: Request,
     user: User = Depends(require_auth),
     db: Session = Depends(get_db)
 ):
+    rate_limiter.check(f"chat:{user.id}:{client_ip(request)}", max_requests=40, window_seconds=60)
     now = utc_now()
     ticket_id = f"VN-{uuid.uuid4().hex[:4].upper()}"
     msg_id = f"MSG-{uuid.uuid4().hex[:6].upper()}"
@@ -183,9 +186,11 @@ def get_ticket(
 async def reply_ticket(
     ticket_id: str,
     payload: ReplyTicketRequest,
+    request: Request,
     user: User = Depends(require_auth),
     db: Session = Depends(get_db)
 ):
+    rate_limiter.check(f"chat:{user.id}:{client_ip(request)}", max_requests=60, window_seconds=60)
     ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
     if not ticket:
         raise HTTPException(status_code=404, detail="Ticket not found.")
@@ -749,21 +754,35 @@ async def auto_triage_all_tickets(
     Skips locked fields and applies hybrid floors.
     """
     tickets = db.query(Ticket).filter(Ticket.status != "Resolved").all()
+    ticket_ids = [t.id for t in tickets]
     sem = asyncio.Semaphore(3)
     processed_count = 0
 
-    async def triage_worker(t: Ticket):
+    def _triage_one_isolated(tid: str):
+        from app.database import SessionLocal
+        w_db = SessionLocal()
+        try:
+            tk = w_db.query(Ticket).filter(Ticket.id == tid).first()
+            if not tk:
+                return
+            cust = w_db.query(Customer).filter(Customer.id == tk.customer_id).first()
+            evaluate_and_triage_ticket(tk, cust, w_db, trigger="batch_auto_triage")
+        finally:
+            w_db.close()
+
+    async def triage_worker(tid: str):
         nonlocal processed_count
         async with sem:
             loop = asyncio.get_running_loop()
             try:
-                await loop.run_in_executor(None, evaluate_and_triage_ticket, t, t.customer, db, "batch_auto_triage")
+                await loop.run_in_executor(None, _triage_one_isolated, tid)
                 processed_count += 1
             except Exception as e:
-                logger.error(f"Error triaging ticket {t.id} in batch: {e}")
+                logger.error(f"Error triaging ticket {tid} in batch: {e}")
 
-    if tickets:
-        await asyncio.gather(*(triage_worker(t) for t in tickets), return_exceptions=True)
+    if ticket_ids:
+        await asyncio.gather(*(triage_worker(tid) for tid in ticket_ids), return_exceptions=True)
+        db.expire_all()
 
     return {
         "processedCount": processed_count,

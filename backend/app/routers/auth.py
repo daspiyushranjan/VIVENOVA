@@ -1,10 +1,11 @@
 import uuid
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models.entities import User, Customer, utc_now
 from app.services.auth_service import hash_password, verify_password, create_access_token
 from app.services.state_service import build_state
+from app.services.rate_limit import rate_limiter, client_ip
 from app.schemas.api_schemas import LoginRequest, RegisterRequest
 from app.routers.deps import require_auth
 
@@ -22,7 +23,8 @@ def serialize_user(user: User) -> dict:
     }
 
 @router.post("/login")
-def login(payload: LoginRequest, db: Session = Depends(get_db)):
+def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)):
+    rate_limiter.check(f"login:{client_ip(request)}", max_requests=25, window_seconds=60)
     email_clean = payload.email.strip().lower()
     user = db.query(User).filter(User.email.ilike(email_clean)).first()
     if not user or not verify_password(payload.password, user.password_hash):
@@ -49,7 +51,8 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)):
     }
 
 @router.post("/register")
-def register(payload: RegisterRequest, db: Session = Depends(get_db)):
+def register(payload: RegisterRequest, request: Request, db: Session = Depends(get_db)):
+    rate_limiter.check(f"register:{client_ip(request)}", max_requests=10, window_seconds=60)
     email_clean = payload.email.strip().lower()
     existing = db.query(User).filter(User.email.ilike(email_clean)).first()
     if existing:

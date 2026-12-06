@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
 from app.database import init_db
 from app.services.sla_monitor import sla_monitor_task
+from app.services.startup_check import get_health_status, run_startup_self_check
 from app.routers import (
     auth, state, tickets, orders, knowledge, policy, notifications, websocket
 )
@@ -12,6 +13,7 @@ from app.routers import (
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    run_startup_self_check(probe_network=True)
     monitor_task = asyncio.create_task(sla_monitor_task())
     try:
         yield
@@ -38,8 +40,8 @@ app.add_middleware(
 )
 
 @app.get("/api/health", tags=["system"])
-def health_check():
-    return {"status": "ok", "app": "DeskPilot", "version": "1.0.0"}
+def health_check(probe: bool = True):
+    return get_health_status(probe_llm=probe)
 
 # Include API Routers
 app.include_router(auth.router)

@@ -153,8 +153,25 @@
     - Verified live across two isolated sessions (Customer Rohan Mehta & Admin Priya S.) without page refresh: customer message delivery, half-typed draft survival, selected ticket preservation, admin reply delivery, takeover silencing AI, edited `Approve & send`, escalation alert incrementing Notification Bell (`10` -> `11`), and drawer Dismiss decrementing count (`11` -> `10`)
   - [x] Automated Tests: 57/57 pytest tests passing green in `backend/tests/` (including 9 new Loop 5 tests with `FakeLLMProvider`)
 
-- [ ] **Loop 6: Polish & Demo Verification**
-  - [ ] End-to-end user journey verification (storefront customer -> AI triage -> agent takeover)
-  - [ ] Seed data reset endpoint testing
-  - [ ] Clean empty states and edge-case error handling
-  - [ ] Final demo recording & submission rehearsal
+- [x] **Loop 6: Polish, Demo Verification & Docs**
+  - [x] Hero Demo Journey (Live Two-Session Browser Verification on `http://localhost:3000`):
+    - Verified all 8 steps end-to-end between Customer Rohan Mehta and Admin Priya S. without page refresh: clarification listing 2 orders (`#VN-2841`, `#VN-2846`), Hinglish payment sync on `#VN-2846` with cited PDF policy, autonomous ₹1,850 refund + over-limit ₹3,450 `Pending Approval` gate, human escalation lighting Notification Bell (`10` -> `12`), P1/Critical sentiment/live SLA countdown (`in 28m`), edited copilot `Approve & send`, and supervisor refund approval resolving `#VN-2841`
+    - Fixed prompt order-clarification rule (`prompts.py`), latest-message Hinglish mirroring (`detect_language`), and refund-vs-cancellation tool guidance discovered during live browser testing
+  - [x] Robustness & Security Hardening:
+    - Added rich `GET /api/health` (DB, ChromaDB, cached LLM reachability, model names, zero secrets) and startup self-check (`backend/app/services/startup_check.py`)
+    - Verified simulated bad API key resilience: escalates gracefully to human specialist with polite holding message (HTTP 200)
+    - Protected `/api/reset-demo` with `DEMO_MODE=true` + admin check (`npm run demo:reset`)
+    - Added sliding-window rate limiting (`rate_limit.py`) on login, registration, and ticket creation/reply; enforced 4000-char input limits; tightened default `CORS_ORIGINS` to `localhost:3000` / `127.0.0.1:3000`
+    - Hardened Frontend (`App.tsx`, `DeskPilotAdmin.tsx`, `StorefrontWebsite.tsx`, `LoginModal.tsx`): centralized `apiJson` with 401 session-expired redirect, FastAPI `detail` error surfacing, empty states, loading spinners, and double-submit guards
+    - Fixed batch `auto_triage_all_tickets` thread-safety by isolating SQLAlchemy `SessionLocal()` per worker
+    - Secrets audit: zero API keys or `.env` / `.db` / `chroma_db` artifacts in repo or git history
+  - [x] Performance Tuning (`bench_latency.py`, 10 real runs):
+    - Trimmed prompt catalog & transcript history (20 -> 10 msgs), added LRU caches for embeddings & Hinglish normalization, and memoized read tools per turn
+    - Latency improved from `p50: 2.33s / p95: 14.93s` to `p50: 2.12s / p95: 3.68s`
+  - [x] One-Command Setup & Clean-Room Verification:
+    - Added `npm run setup`, `npm run warmup`, `npm run test:all`, `npm run eval:all`, `npm run demo:reset`
+    - Verified clean-room install in temp folder (`npm run setup` + `npm run warmup` + `npm run dev` + `/api/health` + Hero Steps 1–3 via Vite proxy), fixed `POLICIES_DIR` creation edge case in `ingestion.py`, and deleted temp folder cleanly
+  - [x] Documentation Suite:
+    - Created `/README.md` (with Mermaid architecture diagram, <10-line setup, logins, commands, honest limitations), `/docs/DEMO_SCRIPT.md`, `/docs/EVAL_REPORT.md`, and `/docs/FEATURE_CHECKLIST.md`
+  - [x] Final Verification: `npm run test:all` (62/62 pytest + Vite build) and `npm run eval:all` (4/4 eval suites) passing green
+  - [x] Stretch Items (A: KB gaps, B: KB versioning, C: Resolution rate stat): skipped to stay within the 30-minute Loop 6 budget (documented honestly in `docs/FEATURE_CHECKLIST.md`)

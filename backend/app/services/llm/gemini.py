@@ -28,7 +28,7 @@ class GeminiProvider(LLMProvider):
         if not self.client:
             raise ValueError("GEMINI_API_KEY is not configured.")
 
-    def _call_with_retry(self, fn, *args, max_retries: int = 5, initial_delay: float = 1.0, **kwargs):
+    def _call_with_retry(self, fn, *args, max_retries: int = 3, initial_delay: float = 0.8, **kwargs):
         delay = initial_delay
         last_err = None
         for attempt in range(max_retries):
@@ -37,6 +37,9 @@ class GeminiProvider(LLMProvider):
             except (ServerError, ClientError, APIError, Exception) as e:
                 err_str = str(e).lower()
                 last_err = e
+                # Never retry invalid API key or auth errors
+                if any(k in err_str for k in ["api_key_invalid", "api key not valid", "permission_denied"]):
+                    raise e
                 # Check for rate limit / 429 / resource exhausted / temporary 503
                 if any(k in err_str for k in ["429", "resource_exhausted", "quota", "503", "unavailable"]):
                     logger.warning(f"Rate limited or unavailable on attempt {attempt+1}/{max_retries}. Backoff {delay}s: {e}")

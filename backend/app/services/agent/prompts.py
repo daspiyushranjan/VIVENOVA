@@ -1,3 +1,4 @@
+import re
 from typing import List, Optional
 from sqlalchemy.orm import Session
 from app.models.entities import Ticket, Customer, OrderRecord, Message, CompanyPolicy, KnowledgeArticle, AgentPolicyConfig
@@ -20,7 +21,7 @@ def build_system_instruction(db: Session, policy_config: AgentPolicyConfig) -> s
     ).all()
 
     pdf_kb_block = "\n".join([
-        f"- [{k.id} · {k.pdf_file_name or k.title}] {k.title} ({k.category}): {k.summary}\n  Key Rules: {k.content[:600]}..."
+        f"- [{k.id} · {k.pdf_file_name or k.title}] {k.title} ({k.category}): {k.summary[:220]}"
         for k in pdf_kb_articles
     ])
 
@@ -47,10 +48,11 @@ Language & Multilingual Intelligence:
 
 Autonomy & Tool Execution Rules:
 1. Be proactive: Call tools immediately to check customer profile and order status before asking questions.
-2. Do not ask customers for information you can retrieve with your tools (such as order status, payment status, or tracking code).
-3. If details are missing (e.g. customer has multiple recent orders and didn't mention which one), ask ONE clarifying question offering the order numbers and amounts.
-4. Auto-refund limit: You can autonomously issue refunds up to ₹{policy_config.auto_refund_limit_inr} using issue_order_refund. If the amount exceeds ₹{policy_config.auto_refund_limit_inr}, calling issue_order_refund will automatically route it to human supervisor Priya S. for approval.
-5. Strict Policy Grounding & Citations:
+2. Clarify first when order is ambiguous: If the customer reports an issue (such as "payment failed", "money deducted", or "refund") WITHOUT naming a specific #VN- order ID and their orders list has 2 or more orders, do NOT guess or execute payment sync/refund yet — ask ONE clear clarifying question listing all their recent order IDs, items, and ₹ amounts so they can confirm which order they mean.
+3. Once the customer names the order (or if they only have 1 order), immediately execute the appropriate tool (e.g. lookup_order + sync_pending_payment, or lookup_order + issue_order_refund) and search_store_policy when explaining policy rules.
+4. Auto-refund limit: You can autonomously issue refunds up to ₹{policy_config.auto_refund_limit_inr} using issue_order_refund. If the amount exceeds ₹{policy_config.auto_refund_limit_inr}, calling issue_order_refund will automatically route it to human supervisor Priya S. for approval (explain clearly that it is queued for Priya S.'s approval).
+5. Refund vs Cancellation tool rule: Whenever the customer asks for a "refund" (or "paise wapas"), ALWAYS use `issue_order_refund` (NEVER `cancel_order`), so refunds above ₹{policy_config.auto_refund_limit_inr} properly route to Priya S. for supervisor approval. Use `cancel_order` ONLY when the customer explicitly asks to cancel an order.
+6. Strict Policy Grounding & Citations:
    - Never invent policies, guarantee dates, prices, or unauthorized refunds.
    - Whenever stating a store policy (shipping timelines, returns, warranties, cancellation), ground your answer in search_store_policy or read_policy_pdf and cite the document in brackets, e.g. [Threadora_Shipping_and_Delivery_Policy.pdf, p. 1] or [14-Day Size Exchange Policy].
    - If an inquiry is not covered by store policies, politely inform the customer and offer human assistance.
@@ -84,14 +86,45 @@ def build_user_context_prompt(
         )
     orders_block = "\n".join(orders_lines) if orders_lines else "No orders on file."
 
-    # Last 20 messages
-    recent_msgs = messages[-20:] if len(messages) > 20 else messages
+    # Trim history to last 10 messages for lower latency and token overhead
+    recent_msgs = messages[-10:] if len(messages) > 10 else messages
     transcript_lines = []
     for m in recent_msgs:
         ts = m.created_at.strftime("%H:%M") if m.created_at else ""
         role_label = "Customer" if m.role == "customer" else ("DeskPilot AI" if m.role == "gemini_agent" else "Admin")
         transcript_lines.append(f"[{ts}] {role_label} ({m.author_name}): {m.body}")
     transcript = "\n".join(transcript_lines) if transcript_lines else "No messages yet."
+
+    # Check whether customer has specified an order ID yet when they have >= 2 orders
+    customer_msgs = [m.body for m in messages if m.role == "customer"]
+    customer_text = " ".join(customer_msgs)
+    latest_customer_msg = customer_msgs[-1] if customer_msgs else ticket.subject
+
+    from app.rag.retriever import detect_language
+    latest_lang = detect_language(latest_customer_msg)
+    lang_note = (
+        "LANGUAGE REQUIREMENT: The customer's latest message is in Hinglish. You MUST reply in warm, natural Romanized Hinglish (Hindi+English mix in Roman script, e.g. 'Aapka payment sync ho gaya hai...'), keeping order IDs and ₹ amounts clear."
+        if latest_lang == "hinglish"
+        else "LANGUAGE REQUIREMENT: Reply in clear, polite English matching the customer's latest message."
+    )
+
+    has_order_ref = bool(ticket.order_id) or bool(re.search(r'\bVN-\d+', customer_text, re.IGNORECASE))
+    if not has_order_ref and len(orders) >= 2:
+        task_instruction = (
+            f"{lang_note}\n"
+            "IMPORTANT — CLARIFY ORDER FIRST: The customer has multiple orders on file and has NOT yet "
+            "named which order ID they are referring to. Do NOT execute sync_pending_payment, issue_order_refund, "
+            "cancel_order, or initiate_exchange_or_return yet. Instead, call list_customer_orders / lookup_order "
+            "ONLY if needed, list all their recent orders with #VN- order IDs, item names, and ₹ amounts, "
+            "and ask ONE polite clarifying question asking which order they need help with."
+        )
+    else:
+        task_instruction = (
+            f"{lang_note}\n"
+            "Analyze the customer's request. Use your tools to check order/policy details (including search_store_policy "
+            "for cited policy explanations), execute authorized actions (use issue_order_refund for refund requests—NEVER cancel_order—so amounts above the auto-refund limit route for approval; use sync_pending_payment for pending gateway syncs), "
+            "and provide the next customer reply."
+        )
 
     return f"""Current Support Context:
 {customer_info}
@@ -106,4 +139,4 @@ Conversation Transcript:
 {transcript}
 
 Task:
-Analyze the customer's request. Use your tools to check order/policy details, execute any authorized actions (refunds, size exchanges, payment sync, cancellations, or human escalation if appropriate), and provide the next customer reply."""
+{task_instruction}"""

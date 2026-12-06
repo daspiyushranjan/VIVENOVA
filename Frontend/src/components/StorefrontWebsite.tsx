@@ -172,6 +172,10 @@ export const StorefrontWebsite: React.FC<StorefrontWebsiteProps> = ({
       );
       const ordersEl = document.getElementById('orders');
       ordersEl?.scrollIntoView({ behavior: 'smooth' });
+    } catch (err) {
+      setSupportWarning(
+        err instanceof Error ? err.message : 'Failed to place order.'
+      );
     } finally {
       setPlacingOrder(false);
     }
@@ -207,6 +211,10 @@ export const StorefrontWebsite: React.FC<StorefrontWebsiteProps> = ({
       setNewSupportOrder('');
       setShowNewTicketForm(false);
       if (res.agentWarning) setSupportWarning(res.agentWarning);
+    } catch (err) {
+      setSupportWarning(
+        err instanceof Error ? err.message : 'Failed to create support ticket.'
+      );
     } finally {
       setCreatingTicket(false);
     }
@@ -214,24 +222,34 @@ export const StorefrontWebsite: React.FC<StorefrontWebsiteProps> = ({
 
   const handleSendCustomerReply = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeTicket || !replyText.trim()) return;
+    if (!activeTicket || !replyText.trim() || sendingReply) return;
     setSendingReply(true);
     setSupportWarning(null);
     try {
       const res = await onSendTicketReply(activeTicket.id, replyText.trim());
       setReplyText('');
       if (res.agentWarning) setSupportWarning(res.agentWarning);
+    } catch (err) {
+      setSupportWarning(
+        err instanceof Error ? err.message : 'Failed to send reply.'
+      );
     } finally {
       setSendingReply(false);
     }
   };
 
   const handleEscalateToHuman = async (ticketId: string) => {
+    if (escalatingId) return;
     setEscalatingId(ticketId);
+    setSupportWarning(null);
     try {
       await onRequestHumanAssistance(
         ticketId,
         'Customer clicked "Not satisfied? Request human assistance" on website.'
+      );
+    } catch (err) {
+      setSupportWarning(
+        err instanceof Error ? err.message : 'Failed to escalate ticket.'
       );
     } finally {
       setEscalatingId(null);
@@ -706,6 +724,7 @@ export const StorefrontWebsite: React.FC<StorefrontWebsiteProps> = ({
                       <textarea
                         required
                         rows={4}
+                        maxLength={4000}
                         value={newSupportMessage}
                         onChange={(e) => setNewSupportMessage(e.target.value)}
                         placeholder="Write in English or Hinglish, e.g. 'Paise kat gaye par order pending dikha raha hai, jaldi check karo'..."
@@ -894,6 +913,7 @@ export const StorefrontWebsite: React.FC<StorefrontWebsiteProps> = ({
                     >
                       <input
                         type="text"
+                        maxLength={4000}
                         value={replyText}
                         onChange={(e) => setReplyText(e.target.value)}
                         placeholder={

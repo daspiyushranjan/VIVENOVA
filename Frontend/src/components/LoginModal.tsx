@@ -74,10 +74,11 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         user?: AuthUser;
         state?: DeskState;
         error?: string;
+        detail?: string;
       };
 
       if (!res.ok || !data.token || !data.user || !data.state) {
-        throw new Error(data.error || 'Authentication failed.');
+        throw new Error(data.detail || data.error || 'Authentication failed.');
       }
 
       onSuccess(data.token, data.user, data.state);

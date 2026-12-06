@@ -39,6 +39,42 @@ export default function App() {
     [token]
   );
 
+  const handleSessionExpired = useCallback(() => {
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+    setToken(null);
+    setUser(null);
+    setViewMode('website');
+    setLoginModalOpen(true);
+  }, []);
+
+  const apiJson = useCallback(
+    async <T,>(url: string, init: RequestInit, fallbackError: string): Promise<T> => {
+      const res = await fetch(url, {
+        ...init,
+        headers: authHeaders(init.headers as Record<string, string> | undefined),
+      });
+      let data: Record<string, unknown> = {};
+      try {
+        data = (await res.json()) as Record<string, unknown>;
+      } catch {
+        data = {};
+      }
+      if (res.status === 401 && token) {
+        handleSessionExpired();
+        throw new Error('Session expired. Please sign in again.');
+      }
+      if (!res.ok) {
+        const msg =
+          (typeof data.detail === 'string' && data.detail) ||
+          (typeof data.error === 'string' && data.error) ||
+          fallbackError;
+        throw new Error(msg);
+      }
+      return data as T;
+    },
+    [authHeaders, token, handleSessionExpired]
+  );
+
   const fetchState = useCallback(async () => {
     try {
       setLoadError(null);
@@ -52,7 +88,11 @@ export default function App() {
         user: AuthUser | null;
         state: DeskState;
       };
-      setUser(data.user);
+      if (token && !data.user) {
+        handleSessionExpired();
+      } else {
+        setUser(data.user);
+      }
       setState(data.state);
       if (data.user?.role === 'admin') {
         setViewMode('admin');
@@ -66,7 +106,7 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, [authHeaders]);
+  }, [authHeaders, token, handleSessionExpired]);
 
   const refreshStateQuietly = useCallback(async () => {
     try {
@@ -78,11 +118,15 @@ export default function App() {
         user: AuthUser | null;
         state: DeskState;
       };
+      if (token && !data.user) {
+        handleSessionExpired();
+        return;
+      }
       setState(data.state);
     } catch {
       // ignore transient background poll errors
     }
-  }, [authHeaders]);
+  }, [authHeaders, token, handleSessionExpired]);
 
   useEffect(() => {
     void fetchState();
@@ -185,18 +229,17 @@ export default function App() {
   const handlePlaceOrder = async (
     items: Array<{ productId: string; size: string; quantity: number }>
   ): Promise<OrderRecord> => {
-    const res = await fetch('/api/orders', {
-      method: 'POST',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ items }),
-    });
-    const data = (await res.json()) as {
-      order?: OrderRecord;
-      state?: DeskState;
-      error?: string;
-    };
-    if (!res.ok || !data.order || !data.state) {
-      throw new Error(data.error || 'Failed to place order.');
+    const data = await apiJson<{ order?: OrderRecord; state?: DeskState }>(
+      '/api/orders',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items }),
+      },
+      'Failed to place order.'
+    );
+    if (!data.order || !data.state) {
+      throw new Error('Failed to place order.');
     }
     setState(data.state);
     return data.order;
@@ -208,19 +251,21 @@ export default function App() {
     orderId?: string;
     topic?: string;
   }): Promise<{ ticket: Ticket; agentWarning?: string }> => {
-    const res = await fetch('/api/tickets', {
-      method: 'POST',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify(payload),
-    });
-    const data = (await res.json()) as {
+    const data = await apiJson<{
       ticket?: Ticket;
       state?: DeskState;
       agentWarning?: string;
-      error?: string;
-    };
-    if (!res.ok || !data.ticket || !data.state) {
-      throw new Error(data.error || 'Failed to submit support message.');
+    }>(
+      '/api/tickets',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      'Failed to submit support message.'
+    );
+    if (!data.ticket || !data.state) {
+      throw new Error('Failed to submit support message.');
     }
     setState(data.state);
     return { ticket: data.ticket, agentWarning: data.agentWarning };
@@ -230,19 +275,21 @@ export default function App() {
     ticketId: string,
     body: string
   ): Promise<{ ticket: Ticket; agentWarning?: string }> => {
-    const res = await fetch(`/api/tickets/${ticketId}/reply`, {
-      method: 'POST',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ body }),
-    });
-    const data = (await res.json()) as {
+    const data = await apiJson<{
       ticket?: Ticket;
       state?: DeskState;
       agentWarning?: string;
-      error?: string;
-    };
-    if (!res.ok || !data.ticket || !data.state) {
-      throw new Error(data.error || 'Failed to send reply.');
+    }>(
+      `/api/tickets/${ticketId}/reply`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ body }),
+      },
+      'Failed to send reply.'
+    );
+    if (!data.ticket || !data.state) {
+      throw new Error('Failed to send reply.');
     }
     setState(data.state);
     return { ticket: data.ticket, agentWarning: data.agentWarning };
@@ -252,18 +299,17 @@ export default function App() {
     ticketId: string,
     reason?: string
   ): Promise<Ticket> => {
-    const res = await fetch(`/api/tickets/${ticketId}/request-human`, {
-      method: 'POST',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ reason }),
-    });
-    const data = (await res.json()) as {
-      ticket?: Ticket;
-      state?: DeskState;
-      error?: string;
-    };
-    if (!res.ok || !data.ticket || !data.state) {
-      throw new Error(data.error || 'Failed to request human assistance.');
+    const data = await apiJson<{ ticket?: Ticket; state?: DeskState }>(
+      `/api/tickets/${ticketId}/request-human`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason }),
+      },
+      'Failed to request human assistance.'
+    );
+    if (!data.ticket || !data.state) {
+      throw new Error('Failed to request human assistance.');
     }
     setState(data.state);
     return data.ticket;
@@ -271,75 +317,77 @@ export default function App() {
 
   // Admin handlers
   const handleUpdatePolicy = async (patch: Partial<AgentPolicyConfig>) => {
-    const res = await fetch('/api/policy', {
-      method: 'PUT',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify(patch),
-    });
-    const data = (await res.json()) as { state?: DeskState; error?: string };
-    if (!res.ok || !data.state) {
-      throw new Error(data.error || 'Failed to update automation policy.');
-    }
-    setState(data.state);
+    const data = await apiJson<{ state?: DeskState }>(
+      '/api/policy',
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      },
+      'Failed to update automation policy.'
+    );
+    if (data.state) setState(data.state);
   };
 
   const handleRunAiOnTicket = async (
     ticketId: string,
     mode: 'auto' | 'draft' | 'send'
   ) => {
-    const res = await fetch(`/api/tickets/${ticketId}/run-ai`, {
-      method: 'POST',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ mode }),
-    });
-    const data = (await res.json()) as { state?: DeskState; error?: string };
-    if (!res.ok || !data.state) {
-      throw new Error(data.error || 'Gemini agent failed.');
-    }
-    setState(data.state);
+    const data = await apiJson<{ state?: DeskState }>(
+      `/api/tickets/${ticketId}/run-ai`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode }),
+      },
+      'Gemini agent failed.'
+    );
+    if (data.state) setState(data.state);
   };
 
   const handleApproveSuggested = async (
     ticketId: string,
     editedBody?: string
   ) => {
-    const res = await fetch(`/api/tickets/${ticketId}/approve-suggested`, {
-      method: 'POST',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ editedBody }),
-    });
-    const data = (await res.json()) as { state?: DeskState; error?: string };
-    if (!res.ok || !data.state) {
-      throw new Error(data.error || 'Failed to send reply.');
-    }
-    setState(data.state);
+    const data = await apiJson<{ state?: DeskState }>(
+      `/api/tickets/${ticketId}/approve-suggested`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ editedBody }),
+      },
+      'Failed to send reply.'
+    );
+    if (data.state) setState(data.state);
   };
 
   const handleApprovalDecision = async (
     ticketId: string,
     decision: 'approve' | 'decline'
   ) => {
-    const res = await fetch(`/api/tickets/${ticketId}/approval`, {
-      method: 'POST',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ decision }),
-    });
-    const data = (await res.json()) as { state?: DeskState; error?: string };
-    if (res.ok && data.state) {
-      setState(data.state);
-    }
+    const data = await apiJson<{ state?: DeskState }>(
+      `/api/tickets/${ticketId}/approval`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision }),
+      },
+      'Failed to process approval decision.'
+    );
+    if (data.state) setState(data.state);
   };
 
   const handleSendAdminReply = async (ticketId: string, body: string) => {
-    const res = await fetch(`/api/tickets/${ticketId}/reply`, {
-      method: 'POST',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ body }),
-    });
-    const data = (await res.json()) as { state?: DeskState; error?: string };
-    if (res.ok && data.state) {
-      setState(data.state);
-    }
+    const data = await apiJson<{ state?: DeskState }>(
+      `/api/tickets/${ticketId}/reply`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ body }),
+      },
+      'Failed to send reply.'
+    );
+    if (data.state) setState(data.state);
   };
 
   const handleUpdateTicket = async (
@@ -351,78 +399,75 @@ export default function App() {
       aiPausedForHuman?: boolean;
     }
   ) => {
-    const res = await fetch(`/api/tickets/${ticketId}`, {
-      method: 'PATCH',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify(patch),
-    });
-    const data = (await res.json()) as { state?: DeskState };
-    if (res.ok && data.state) {
-      setState(data.state);
-    }
+    const data = await apiJson<{ state?: DeskState }>(
+      `/api/tickets/${ticketId}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      },
+      'Failed to update ticket.'
+    );
+    if (data.state) setState(data.state);
   };
 
   const handleAutoTriageOpen = async (): Promise<number> => {
-    const res = await fetch('/api/tickets/auto-triage', {
-      method: 'POST',
-      headers: authHeaders(),
-    });
-    const data = (await res.json()) as {
-      processedCount?: number;
-      state?: DeskState;
-      error?: string;
-    };
-    if (!res.ok || !data.state) {
-      throw new Error(data.error || 'Auto-triage failed.');
-    }
-    setState(data.state);
+    const data = await apiJson<{ processedCount?: number; state?: DeskState }>(
+      '/api/tickets/auto-triage',
+      { method: 'POST' },
+      'Auto-triage failed.'
+    );
+    if (data.state) setState(data.state);
     return data.processedCount ?? 0;
   };
 
   const handleAnalyzeSentiment = async (ticketId: string) => {
-    const res = await fetch(`/api/tickets/${ticketId}/analyze-sentiment`, {
-      method: 'POST',
-      headers: authHeaders(),
-    });
-    const data = (await res.json()) as { state?: DeskState; error?: string };
-    if (!res.ok || !data.state) {
-      throw new Error(data.error || 'Sentiment analysis failed.');
-    }
-    setState(data.state);
+    const data = await apiJson<{ state?: DeskState }>(
+      `/api/tickets/${ticketId}/analyze-sentiment`,
+      { method: 'POST' },
+      'Sentiment analysis failed.'
+    );
+    if (data.state) setState(data.state);
   };
 
   const handleCreateKb = async (
     article: Omit<KnowledgeArticle, 'id' | 'updatedAt'>
   ) => {
-    const res = await fetch('/api/kb', {
-      method: 'POST',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify(article),
-    });
-    const data = (await res.json()) as { state?: DeskState };
-    if (res.ok && data.state) setState(data.state);
+    const data = await apiJson<{ state?: DeskState }>(
+      '/api/kb',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(article),
+      },
+      'Failed to create knowledge rule.'
+    );
+    if (data.state) setState(data.state);
   };
 
   const handleUpdateKb = async (
     id: string,
     patch: Partial<Omit<KnowledgeArticle, 'id' | 'updatedAt'>>
   ) => {
-    const res = await fetch(`/api/kb/${id}`, {
-      method: 'PUT',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify(patch),
-    });
-    const data = (await res.json()) as { state?: DeskState };
-    if (res.ok && data.state) setState(data.state);
+    const data = await apiJson<{ state?: DeskState }>(
+      `/api/kb/${id}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      },
+      'Failed to update knowledge rule.'
+    );
+    if (data.state) setState(data.state);
   };
 
   const handleDeleteKb = async (id: string) => {
-    const res = await fetch(`/api/kb/${id}`, {
-      method: 'DELETE',
-      headers: authHeaders(),
-    });
-    const data = (await res.json()) as { state?: DeskState };
-    if (res.ok && data.state) setState(data.state);
+    const data = await apiJson<{ state?: DeskState }>(
+      `/api/kb/${id}`,
+      { method: 'DELETE' },
+      'Failed to delete knowledge rule.'
+    );
+    if (data.state) setState(data.state);
   };
 
   const handleUploadKbPdf = async (payload: {
@@ -431,18 +476,17 @@ export default function App() {
     title?: string;
     category?: KnowledgeArticle['category'];
   }): Promise<KnowledgeArticle> => {
-    const res = await fetch('/api/kb/upload-pdf', {
-      method: 'POST',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify(payload),
-    });
-    const data = (await res.json()) as {
-      article?: KnowledgeArticle;
-      state?: DeskState;
-      error?: string;
-    };
-    if (!res.ok || !data.article || !data.state) {
-      throw new Error(data.error || 'Failed to read PDF policy.');
+    const data = await apiJson<{ article?: KnowledgeArticle; state?: DeskState }>(
+      '/api/kb/upload-pdf',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      'Failed to read PDF policy.'
+    );
+    if (!data.article || !data.state) {
+      throw new Error('Failed to read PDF policy.');
     }
     setState(data.state);
     return data.article;
@@ -469,68 +513,68 @@ export default function App() {
   const handleCreateCompanyPolicy = async (
     policyDoc: Omit<CompanyPolicy, 'id' | 'updatedAt'>
   ) => {
-    const res = await fetch('/api/company-policies', {
-      method: 'POST',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify(policyDoc),
-    });
-    const data = (await res.json()) as { state?: DeskState; error?: string };
-    if (!res.ok || !data.state) {
-      throw new Error(data.error || 'Failed to add company policy.');
-    }
-    setState(data.state);
+    const data = await apiJson<{ state?: DeskState }>(
+      '/api/company-policies',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(policyDoc),
+      },
+      'Failed to add company policy.'
+    );
+    if (data.state) setState(data.state);
   };
 
   const handleUpdateCompanyPolicy = async (
     id: string,
     patch: Partial<Omit<CompanyPolicy, 'id' | 'updatedAt'>>
   ) => {
-    const res = await fetch(`/api/company-policies/${id}`, {
-      method: 'PUT',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify(patch),
-    });
-    const data = (await res.json()) as { state?: DeskState; error?: string };
-    if (!res.ok || !data.state) {
-      throw new Error(data.error || 'Failed to update company policy.');
-    }
-    setState(data.state);
+    const data = await apiJson<{ state?: DeskState }>(
+      `/api/company-policies/${id}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      },
+      'Failed to update company policy.'
+    );
+    if (data.state) setState(data.state);
   };
 
   const handleDeleteCompanyPolicy = async (id: string) => {
-    const res = await fetch(`/api/company-policies/${id}`, {
-      method: 'DELETE',
-      headers: authHeaders(),
-    });
-    const data = (await res.json()) as { state?: DeskState };
-    if (res.ok && data.state) setState(data.state);
+    const data = await apiJson<{ state?: DeskState }>(
+      `/api/company-policies/${id}`,
+      { method: 'DELETE' },
+      'Failed to delete company policy.'
+    );
+    if (data.state) setState(data.state);
   };
 
   const handleMarkNotificationRead = async (id: string) => {
-    const res = await fetch(`/api/notifications/${id}/read`, {
-      method: 'POST',
-      headers: authHeaders(),
-    });
-    const data = (await res.json()) as { state?: DeskState };
-    if (res.ok && data.state) setState(data.state);
+    const data = await apiJson<{ state?: DeskState }>(
+      `/api/notifications/${id}/read`,
+      { method: 'POST' },
+      'Failed to update notification.'
+    );
+    if (data.state) setState(data.state);
   };
 
   const handleMarkAllNotificationsRead = async () => {
-    const res = await fetch('/api/notifications/read-all', {
-      method: 'POST',
-      headers: authHeaders(),
-    });
-    const data = (await res.json()) as { state?: DeskState };
-    if (res.ok && data.state) setState(data.state);
+    const data = await apiJson<{ state?: DeskState }>(
+      '/api/notifications/read-all',
+      { method: 'POST' },
+      'Failed to clear notifications.'
+    );
+    if (data.state) setState(data.state);
   };
 
   const handleResetDemo = async () => {
-    const res = await fetch('/api/reset-demo', {
-      method: 'POST',
-      headers: authHeaders(),
-    });
-    const data = (await res.json()) as { state?: DeskState };
-    if (res.ok && data.state) setState(data.state);
+    const data = await apiJson<{ state?: DeskState }>(
+      '/api/reset-demo',
+      { method: 'POST' },
+      'Failed to reset demo data.'
+    );
+    if (data.state) setState(data.state);
   };
 
   if (loading) {

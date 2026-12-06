@@ -6,6 +6,7 @@ from pathlib import Path
 # Resolve path to backend directory
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 
+
 class Settings(BaseSettings):
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-2.5-flash"
@@ -16,11 +17,11 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "sqlite:///./data/deskpilot.db"
     CHROMA_PATH: str = "./chroma_db"
     SLA_SCALE: float = 1.0
+    DEMO_MODE: bool = True
+    RATE_LIMIT_ENABLED: bool = True
     CORS_ORIGINS: List[str] = [
         "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "http://localhost:5173",
-        "http://127.0.0.1:5173"
+        "http://127.0.0.1:3000"
     ]
 
     model_config = SettingsConfigDict(
@@ -28,5 +29,6 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore"
     )
+
 
 settings = Settings()
