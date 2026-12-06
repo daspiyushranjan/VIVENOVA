@@ -68,6 +68,7 @@ class OrderRecord(Base):
     tracking_code = Column(String(64), nullable=True)
     refunded_inr = Column(Integer, nullable=True)
     refund_reason = Column(Text, nullable=True)
+    refunded_at = Column(DateTime, nullable=True)
     placed_at = Column(DateTime, default=utc_now, nullable=False)
     items_json = Column(Text, nullable=False)  # JSON array of OrderItem
 
@@ -104,6 +105,12 @@ class Ticket(Base):
     triage_summary = Column(Text, nullable=True)
     sla_warning_sent = Column(Boolean, default=False, nullable=False)
     sla_breached_sent = Column(Boolean, default=False, nullable=False)
+    resolved_at = Column(DateTime, nullable=True)
+    resolved_by = Column(String(32), nullable=True)  # 'ai' | 'human'
+    csat_score = Column(Integer, nullable=True)  # 1-5
+    csat_comment = Column(Text, nullable=True)
+    csat_at = Column(DateTime, nullable=True)
+    is_historical = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime, default=utc_now, nullable=False)
     updated_at = Column(DateTime, default=utc_now, nullable=False)
 
@@ -168,7 +175,43 @@ class KnowledgeArticle(Base):
     pdf_file_name = Column(String(255), nullable=True)
     pdf_stored_path = Column(String(255), nullable=True)
     pdf_size_bytes = Column(Integer, nullable=True)
+    version = Column(Integer, default=1, nullable=False)
     updated_at = Column(DateTime, default=utc_now, nullable=False)
+
+    versions = relationship("KnowledgeArticleVersion", cascade="all, delete-orphan")
+
+
+class KnowledgeArticleVersion(Base):
+    __tablename__ = "kb_article_versions"
+
+    id = Column(String(64), primary_key=True)
+    article_id = Column(String(64), ForeignKey("knowledge_articles.id", ondelete="CASCADE"), nullable=False, index=True)
+    version = Column(Integer, nullable=False)
+    title = Column(String(255), nullable=False)
+    category = Column(String(64), default="General Policy", nullable=False)
+    summary = Column(Text, default="", nullable=False)
+    content = Column(Text, nullable=False)
+    pdf_stored_path = Column(String(255), nullable=True)
+    pdf_file_name = Column(String(255), nullable=True)
+    pdf_size_bytes = Column(Integer, nullable=True)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+    created_by = Column(String(128), default="system", nullable=False)
+    change_note = Column(Text, nullable=True)
+
+
+class KnowledgeGap(Base):
+    __tablename__ = "kb_gaps"
+
+    id = Column(String(64), primary_key=True)
+    question = Column(Text, nullable=False)
+    normalized_question = Column(Text, nullable=False)
+    language = Column(String(32), default="english", nullable=False)
+    ticket_id = Column(String(64), nullable=True, index=True)
+    embedding_json = Column(Text, nullable=True)
+    first_seen = Column(DateTime, default=utc_now, nullable=False)
+    last_seen = Column(DateTime, default=utc_now, nullable=False)
+    count = Column(Integer, default=1, nullable=False)
+    status = Column(String(32), default="open", nullable=False)  # 'open', 'resolved', 'dismissed'
 
 
 class CompanyPolicy(Base):

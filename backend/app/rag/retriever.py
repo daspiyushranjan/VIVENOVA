@@ -103,10 +103,25 @@ def is_answerable(query: str, normalized_query: str, top_score: float, citations
 
     # 2. Domain relevance check
     has_domain = any(r in q_lower or r in norm_lower for r in DOMAIN_ROOTS)
-    if not has_domain:
-        return False
+    if has_domain:
+        return True
 
-    return True
+    # 3. Direct high-confidence match against newly authored KB articles / PDFs
+    if top_score >= 0.72 and citations:
+        stopwords = {
+            "what", "when", "where", "which", "does", "have", "your", "this", "that",
+            "with", "from", "about", "threadora", "policy", "store", "order", "orders",
+            "kya", "hai", "hain", "ke", "ka", "ki", "ko", "me", "mein", "par", "se",
+        }
+        tokens = [
+            w for w in re.findall(r"[a-zA-Z0-9]{4,}", f"{q_lower} {norm_lower}")
+            if w not in stopwords
+        ]
+        top_text = f"{citations[0].title} {citations[0].snippet}".lower()
+        if any(tok in top_text for tok in tokens):
+            return True
+
+    return False
 
 def retrieve_detailed(query: str, k: int = 4) -> Dict[str, Any]:
     """

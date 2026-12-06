@@ -52,7 +52,9 @@ def test_tool_customer_isolation_lookup(ava_ctx):
 
 def test_tool_customer_isolation_refund(ava_ctx):
     """Ava must NOT be able to refund Rohan's order."""
-    res, status, _ = issue_order_refund(ava_ctx, orderId="VN-2841", amountInr=1000, reason="Malicious refund attempt")
+    res, status, _ = issue_order_refund(
+        ava_ctx, orderId="VN-2841", amountInr=1000, reason="Malicious refund attempt", reasonCode="cancel_before_shipping"
+    )
     assert status == "blocked"
     assert res.get("executed") is False
     assert "not belong" in res.get("reason", "").lower()
@@ -71,7 +73,9 @@ def test_tool_refund_amount_exceeds_remaining(ava_ctx, db):
     order.refunded_inr = 0
     db.commit()
 
-    res, status, _ = issue_order_refund(ava_ctx, orderId="VN-2845", amountInr=10000, reason="Excess refund")
+    res, status, _ = issue_order_refund(
+        ava_ctx, orderId="VN-2845", amountInr=10000, reason="Excess refund", reasonCode="cancel_before_shipping"
+    )
     assert status == "blocked"
     assert res.get("executed") is False
     assert "exceeds remaining" in res.get("reason", "").lower()
@@ -83,7 +87,9 @@ def test_tool_refund_already_refunded(ava_ctx, db):
     order.refunded_inr = order.total_inr
     db.commit()
 
-    res, status, _ = issue_order_refund(ava_ctx, orderId="VN-2845", amountInr=500, reason="Repeat refund")
+    res, status, _ = issue_order_refund(
+        ava_ctx, orderId="VN-2845", amountInr=500, reason="Repeat refund", reasonCode="cancel_before_shipping"
+    )
     assert status == "blocked"
     assert res.get("executed") is False
     assert "already fully refunded" in res.get("reason", "").lower()
@@ -92,6 +98,7 @@ def test_tool_refund_over_limit_triggers_approval(ava_ctx, db):
     """Refund > auto_refund_limit_inr (2500) triggers Pending Approval gate."""
     order = db.query(OrderRecord).filter(OrderRecord.id == "#VN-2845").first()
     order.payment_status = "Paid"
+    order.order_status = "Confirmed"
     order.refunded_inr = 0
     db.commit()
 
@@ -99,7 +106,9 @@ def test_tool_refund_over_limit_triggers_approval(ava_ctx, db):
     ticket.pending_approval_json = None
     db.commit()
 
-    res, status, chip = issue_order_refund(ava_ctx, orderId="VN-2845", amountInr=3500, reason="High value return")
+    res, status, chip = issue_order_refund(
+        ava_ctx, orderId="VN-2845", amountInr=3500, reason="High value pre-dispatch cancellation", reasonCode="cancel_before_shipping"
+    )
     assert status == "completed"
     assert res.get("status") == "pending_approval"
     assert res.get("executed") is False
@@ -115,11 +124,14 @@ def test_tool_refund_over_limit_triggers_approval(ava_ctx, db):
 def test_tool_refund_under_limit_executes(ava_ctx, db):
     """Refund <= auto_refund_limit_inr (2500) executes autonomously."""
     order = db.query(OrderRecord).filter(OrderRecord.id == "#VN-2845").first()
-    order.payment_status = "Paid"
+    order.payment_status = "Duplicate Charge"
+    order.order_status = "Confirmed"
     order.refunded_inr = 0
     db.commit()
 
-    res, status, chip = issue_order_refund(ava_ctx, orderId="VN-2845", amountInr=1299, reason="Duplicate charge")
+    res, status, chip = issue_order_refund(
+        ava_ctx, orderId="VN-2845", amountInr=1299, reason="Duplicate charge", reasonCode="duplicate_charge"
+    )
     assert status == "completed"
     assert res.get("status") == "executed"
     assert res.get("executed") is True

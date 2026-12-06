@@ -1,6 +1,6 @@
 # DeskPilot
 
-**DeskPilot** is an AI-first autonomous customer support desk and storefront concierge built for **Threadora** (an Indian D2C apparel brand). It combines a bilingual English/Hinglish Gemini conversation brain, RAG-grounded store policy citations (ChromaDB + PDFs), deterministic guardrails in Python, hybrid AI triage with live SLA timers, and a real-time human-in-the-loop Agent Console over WebSockets.
+**DeskPilot** is an AI-first autonomous customer support desk and storefront concierge built for **Threadora** (an Indian D2C apparel brand). It combines a bilingual English/Hinglish Gemini conversation brain, RAG-grounded store policy citations (ChromaDB + PDFs) with runtime citation validation, deterministic refund/policy guardrails in Python (`policy_rules.py`), hybrid AI triage with live SLA timers, 1–5 star CSAT tracking, a full Analytics dashboard, automatic Knowledge Gap tracking, KB article versioning with rollback, and a real-time human-in-the-loop Agent Console over WebSockets.
 
 ---
 
@@ -83,6 +83,7 @@ Desk-pilot/
 ## Honest Limitations
 
 - **Gemini Free-Tier Rate Limits**: Rapid bursts (>15 RPM on `gemini-3.5-flash-lite`) trigger automatic exponential backoff (`0.8s`/`1.6s`/`3.2s`); if exhausted, tickets gracefully escalate to a human with a holding message.
+- **Seeded Historical Analytics Data**: `npm run seed` / `npm run demo:reset` populates 60 resolved historical tickets and 10 historical refunded orders spanning the past 14 days (`is_historical=True`) so the **Analytics** tab has realistic trendlines immediately without cluttering the live Inbox.
 - **SQLite Concurrency**: Designed for single-node hackathon/demo workloads rather than horizontal multi-worker production scaling.
-- **Analytics & Stretch Features**: Basic sentiment scoring and SLA timers are built; full BI dashboards (CSAT survey collection, knowledge-gap trend charts, PDF semantic diffing) are out of scope in v1.
+- **Policy Silence Fallback**: Return/Refund Policy PDFs referenced inside `Threadora_Terms_and_Conditions.pdf` are absent from `/knowledge`, so `policy_rules.py` treats post-delivery change-of-mind/un-received returns as ineligible for auto-refund and offers prepaid returns/exchanges or human escalation.
 - **Token Streaming**: `chat.stream_chunk` is marked `[LATER]` in `docs/API_CONTRACT.md`; full messages push via WebSocket on completion.

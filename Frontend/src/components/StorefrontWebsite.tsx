@@ -8,6 +8,7 @@ import {
   Plus,
   Send,
   ShoppingBag,
+  Star,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -45,6 +46,7 @@ interface StorefrontWebsiteProps {
     body: string
   ) => Promise<{ ticket: Ticket; agentWarning?: string }>;
   onRequestHumanAssistance: (ticketId: string, reason?: string) => Promise<Ticket>;
+  onSubmitCsat?: (ticketId: string, score: number, comment?: string) => Promise<void>;
 }
 
 function formatInr(amount: number): string {
@@ -72,6 +74,7 @@ export const StorefrontWebsite: React.FC<StorefrontWebsiteProps> = ({
   onCreateTicket,
   onSendTicketReply,
   onRequestHumanAssistance,
+  onSubmitCsat,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [selectedSizes, setSelectedSizes] = useState<Record<string, string>>({});
@@ -92,6 +95,9 @@ export const StorefrontWebsite: React.FC<StorefrontWebsiteProps> = ({
   const [sendingReply, setSendingReply] = useState(false);
   const [escalatingId, setEscalatingId] = useState<string | null>(null);
   const [supportWarning, setSupportWarning] = useState<string | null>(null);
+  const [csatRating, setCsatRating] = useState<number>(0);
+  const [csatComment, setCsatComment] = useState<string>('');
+  const [submittingCsat, setSubmittingCsat] = useState(false);
   const [showNewTicketForm, setShowNewTicketForm] = useState(false);
   const [activePolicyId, setActivePolicyId] = useState<string | null>(
     state.companyPolicies[0]?.id ?? null
@@ -120,6 +126,27 @@ export const StorefrontWebsite: React.FC<StorefrontWebsiteProps> = ({
       chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
     }
   }, [activeTicket?.id, activeTicket?.messages.length]);
+
+  useEffect(() => {
+    setCsatRating(0);
+    setCsatComment('');
+  }, [activeTicket?.id]);
+
+  const handleRateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeTicket || !onSubmitCsat || csatRating < 1 || submittingCsat) return;
+    setSubmittingCsat(true);
+    setSupportWarning(null);
+    try {
+      await onSubmitCsat(activeTicket.id, csatRating, csatComment.trim() || undefined);
+      setCsatRating(0);
+      setCsatComment('');
+    } catch (err) {
+      setSupportWarning(err instanceof Error ? err.message : 'Failed to submit rating.');
+    } finally {
+      setSubmittingCsat(false);
+    }
+  };
 
   const handleAddToBag = (product: Product) => {
     const chosenSize = selectedSizes[product.id] || product.sizes[0];
@@ -881,6 +908,75 @@ export const StorefrontWebsite: React.FC<StorefrontWebsiteProps> = ({
                         );
                       })}
                     </div>
+
+                    {activeTicket.status === 'Resolved' && (
+                      activeTicket.csatScore ? (
+                        <div className="px-4 py-2.5 bg-emerald-50 border-t border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900">
+                          <div className="flex items-center gap-1.5 font-medium">
+                            <span>Your Rating:</span>
+                            <span className="inline-flex items-center gap-0.5 text-amber-500">
+                              {[1, 2, 3, 4, 5].map((n) => (
+                                <Star
+                                  key={n}
+                                  className={`h-3.5 w-3.5 ${n <= (activeTicket.csatScore || 0) ? 'fill-amber-400 text-amber-500' : 'text-stone-300'}`}
+                                />
+                              ))}
+                            </span>
+                            <span className="font-mono">({activeTicket.csatScore}/5)</span>
+                          </div>
+                          {activeTicket.csatComment && (
+                            <span className="text-emerald-800 italic">“{activeTicket.csatComment}”</span>
+                          )}
+                        </div>
+                      ) : user?.role === 'customer' && onSubmitCsat ? (
+                        <form
+                          onSubmit={handleRateSubmit}
+                          className="px-4 py-3 bg-amber-50/70 border-t border-amber-200 space-y-2.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-medium text-stone-800">
+                              Issue resolved — how was your support experience?
+                            </span>
+                            <div className="flex items-center gap-1" role="group" aria-label="Rate 1 to 5 stars">
+                              {[1, 2, 3, 4, 5].map((star) => (
+                                <button
+                                  key={star}
+                                  type="button"
+                                  aria-label={`Rate ${star} stars`}
+                                  onClick={() => setCsatRating(star)}
+                                  className="p-0.5 rounded hover:scale-110 transition-transform"
+                                >
+                                  <Star
+                                    className={`h-4 w-4 ${
+                                      star <= csatRating
+                                        ? 'fill-amber-400 text-amber-500'
+                                        : 'text-stone-300 hover:text-amber-400'
+                                    }`}
+                                  />
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              maxLength={500}
+                              value={csatComment}
+                              onChange={(e) => setCsatComment(e.target.value)}
+                              placeholder="Optional feedback (max 500 chars)..."
+                              className="flex-1 px-3 py-1.5 text-xs bg-white border border-stone-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-stone-900"
+                            />
+                            <button
+                              type="submit"
+                              disabled={csatRating < 1 || submittingCsat}
+                              className="px-3.5 py-1.5 text-xs font-medium text-white bg-stone-900 hover:bg-stone-800 rounded-lg disabled:opacity-50 whitespace-nowrap"
+                            >
+                              {submittingCsat ? 'Saving...' : 'Submit Rating'}
+                            </button>
+                          </div>
+                        </form>
+                      ) : null
+                    )}
 
                     {!activeTicket.humanRequested &&
                       activeTicket.status !== 'Resolved' && (

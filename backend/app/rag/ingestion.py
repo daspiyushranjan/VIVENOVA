@@ -13,11 +13,12 @@ from app.rag.chunker import chunk_page_text
 from app.rag.chroma import chroma_mgr
 from app.services.llm.factory import get_llm_provider
 from app.database import SessionLocal
-from app.models.entities import KnowledgeArticle, utc_now
+from app.models.entities import KnowledgeArticle, KnowledgeArticleVersion, utc_now
 
 logger = logging.getLogger(__name__)
 
 POLICIES_DIR = os.path.join(BACKEND_DIR, "data", "policies")
+VERSIONS_DIR = os.path.join(POLICIES_DIR, "versions")
 MANIFEST_PATH = os.path.join(POLICIES_DIR, "manifest.json")
 
 VALID_CATEGORIES = [
@@ -111,25 +112,204 @@ def extract_metadata_llm(sample_text: str, file_name: str) -> Tuple[str, str, st
         logger.warning(f"Metadata extraction fallback for {file_name}: {e}")
         return clean_title, "General Policy", sample_text[:280].strip()
 
+def archive_pdf_version_file(article_id: str, version: int, source_pdf_path: Optional[str], file_name: Optional[str]) -> Optional[str]:
+    """Saves an immutable copy of a versioned PDF in data/policies/versions/ and returns its relative path."""
+    if not source_pdf_path or not os.path.exists(source_pdf_path) or not file_name:
+        return None
+    os.makedirs(VERSIONS_DIR, exist_ok=True)
+    ver_filename = f"{article_id}_v{version}_{os.path.basename(file_name)}"
+    dest = os.path.join(VERSIONS_DIR, ver_filename)
+    shutil.copy2(source_pdf_path, dest)
+    return os.path.relpath(dest, BACKEND_DIR)
+
+
+def ensure_initial_version_snapshot(db_session, article: KnowledgeArticle, created_by: str = "system") -> KnowledgeArticleVersion:
+    """Ensures an article has at least a v1 snapshot in kb_article_versions."""
+    existing = (
+        db_session.query(KnowledgeArticleVersion)
+        .filter(KnowledgeArticleVersion.article_id == article.id)
+        .order_by(KnowledgeArticleVersion.version.desc())
+        .first()
+    )
+    if existing:
+        return existing
+
+    v_num = int(getattr(article, "version", 1) or 1)
+    src_abs = None
+    if article.source_type == "pdf":
+        candidates = [
+            os.path.join(BACKEND_DIR, article.pdf_stored_path) if article.pdf_stored_path else None,
+            os.path.join(POLICIES_DIR, article.pdf_file_name) if article.pdf_file_name else None,
+        ]
+        src_abs = next((p for p in candidates if p and os.path.exists(p)), None)
+    archived_rel = archive_pdf_version_file(article.id, v_num, src_abs, article.pdf_file_name)
+
+    snap = KnowledgeArticleVersion(
+        id=f"KBVER-{article.id}-V{v_num}",
+        article_id=article.id,
+        version=v_num,
+        title=article.title,
+        category=article.category,
+        summary=article.summary,
+        content=article.content,
+        pdf_stored_path=archived_rel or article.pdf_stored_path,
+        pdf_file_name=article.pdf_file_name,
+        pdf_size_bytes=article.pdf_size_bytes,
+        created_at=article.updated_at or utc_now(),
+        created_by=created_by,
+        change_note="Initial version",
+    )
+    db_session.add(snap)
+    db_session.commit()
+    db_session.refresh(snap)
+    return snap
+
+
+def create_article_version_snapshot(
+    db_session,
+    article: KnowledgeArticle,
+    created_by: str = "system",
+    change_note: str = "",
+    bump_version: bool = True,
+    source_pdf_path: Optional[str] = None,
+) -> KnowledgeArticleVersion:
+    """Creates a new immutable KnowledgeArticleVersion row and optionally bumps article.version."""
+    existing_max = (
+        db_session.query(KnowledgeArticleVersion)
+        .filter(KnowledgeArticleVersion.article_id == article.id)
+        .order_by(KnowledgeArticleVersion.version.desc())
+        .first()
+    )
+    if existing_max is None:
+        ver_num = int(getattr(article, "version", 1) or 1)
+    elif bump_version:
+        ver_num = max(int(existing_max.version), int(getattr(article, "version", 1) or 1)) + 1
+    else:
+        ver_num = int(getattr(article, "version", 1) or 1)
+
+    article.version = ver_num
+    archived_rel = None
+    if article.source_type == "pdf":
+        src_abs = source_pdf_path or (
+            os.path.join(POLICIES_DIR, article.pdf_file_name) if article.pdf_file_name else None
+        )
+        archived_rel = archive_pdf_version_file(article.id, ver_num, src_abs, article.pdf_file_name)
+
+    existing_same = (
+        db_session.query(KnowledgeArticleVersion)
+        .filter(
+            KnowledgeArticleVersion.article_id == article.id,
+            KnowledgeArticleVersion.version == ver_num,
+        )
+        .first()
+    )
+    if existing_same:
+        return existing_same
+
+    import uuid
+    snap = KnowledgeArticleVersion(
+        id=f"KBVER-{uuid.uuid4().hex[:6].upper()}",
+        article_id=article.id,
+        version=ver_num,
+        title=article.title,
+        category=article.category,
+        summary=article.summary,
+        content=article.content,
+        pdf_stored_path=archived_rel or article.pdf_stored_path,
+        pdf_file_name=article.pdf_file_name,
+        pdf_size_bytes=article.pdf_size_bytes,
+        created_at=utc_now(),
+        created_by=created_by,
+        change_note=change_note or (f"Updated to v{ver_num}" if ver_num > 1 else "Initial version"),
+    )
+    db_session.add(snap)
+    db_session.commit()
+    db_session.refresh(snap)
+    return snap
+
+
+def index_pdf_article_content(
+    article: KnowledgeArticle,
+    stored_path: str,
+    file_name: str,
+    manifest: Optional[Dict[str, Any]] = None,
+    file_hash: Optional[str] = None,
+) -> int:
+    """Replaces ChromaDB chunks for a PDF article using only its active version content."""
+    pages = extract_pdf_pages(stored_path) if stored_path and os.path.exists(stored_path) else []
+    all_chunks = []
+    for page_num, page_text in pages:
+        if not page_text:
+            continue
+        chunks = chunk_page_text(page_text, page_number=page_num, default_section=article.title)
+        all_chunks.extend(chunks)
+
+    if not all_chunks and article.content:
+        all_chunks = chunk_page_text(article.content, page_number=1, default_section=article.title)
+    if not all_chunks and article.content:
+        all_chunks = [{"text": article.content[:800], "page_number": 1, "section": article.title}]
+
+    llm = get_llm_provider()
+    chunk_texts = [c["text"] for c in all_chunks]
+    embeddings = llm.embed_batch(chunk_texts)
+
+    ver_num = int(getattr(article, "version", 1) or 1)
+    chunk_ids = []
+    metadatas = []
+    for idx, (chunk, _emb) in enumerate(zip(all_chunks, embeddings)):
+        cid = f"{article.id}_v{ver_num}_p{chunk['page_number']}_{idx}"
+        chunk_ids.append(cid)
+        metadatas.append({
+            "article_id": article.id,
+            "title": article.title,
+            "file_name": file_name,
+            "page_number": int(chunk["page_number"]),
+            "section": str(chunk.get("section", article.title)),
+            "chunk_index": idx,
+            "category": article.category,
+            "source_type": "pdf",
+            "version": ver_num,
+        })
+
+    chroma_mgr.delete_by_article_id(article.id)
+    chroma_mgr.delete_by_file_name(file_name)
+    chroma_mgr.upsert_chunks(
+        ids=chunk_ids,
+        embeddings=embeddings,
+        documents=chunk_texts,
+        metadatas=metadatas,
+    )
+
+    if manifest is not None:
+        manifest[file_name] = {
+            "sha256": file_hash or (compute_file_hash(stored_path) if os.path.exists(stored_path) else ""),
+            "article_id": article.id,
+            "chunks_count": len(chunk_ids),
+            "version": ver_num,
+            "updated_at": str(utc_now()),
+        }
+        save_manifest(manifest)
+
+    return len(chunk_ids)
+
+
 def ingest_pdf_file(
     file_path: str,
     db_session = None,
-    force: bool = False
+    force: bool = False,
+    created_by: str = "system",
+    change_note: Optional[str] = None,
+    create_version_on_force: bool = False,
+    title_override: Optional[str] = None,
+    category_override: Optional[str] = None,
 ) -> Optional[KnowledgeArticle]:
     """
-    Ingests a single PDF file into SQLite and ChromaDB. Idempotent based on SHA-256.
+    Ingests a single PDF file into SQLite, records immutable kb_article_versions,
+    and indexes only the latest version into ChromaDB.
     """
     os.makedirs(POLICIES_DIR, exist_ok=True)
     file_name = os.path.basename(file_path)
     stored_path = os.path.join(POLICIES_DIR, file_name)
-    
-    # If source is outside POLICIES_DIR, copy it
-    if os.path.abspath(file_path) != os.path.abspath(stored_path):
-        shutil.copy2(file_path, stored_path)
-
-    file_hash = compute_file_hash(stored_path)
-    file_size = os.path.getsize(stored_path)
-    manifest = load_manifest()
 
     close_db = False
     if db_session is None:
@@ -137,41 +317,53 @@ def ingest_pdf_file(
         close_db = True
 
     try:
-        # Check idempotency
-        existing_manifest = manifest.get(file_name)
         existing_article = db_session.query(KnowledgeArticle).filter(
             KnowledgeArticle.pdf_file_name == file_name
         ).first()
 
+        # Archive existing v1 PDF before overwriting with new version if needed
+        if existing_article and os.path.abspath(file_path) != os.path.abspath(stored_path):
+            ensure_initial_version_snapshot(db_session, existing_article, created_by=created_by)
+
+        # If source is outside POLICIES_DIR, copy it
+        if os.path.abspath(file_path) != os.path.abspath(stored_path):
+            shutil.copy2(file_path, stored_path)
+
+        file_hash = compute_file_hash(stored_path)
+        file_size = os.path.getsize(stored_path)
+        manifest = load_manifest()
+        existing_manifest = manifest.get(file_name)
+
         if not force and existing_manifest and existing_manifest.get("sha256") == file_hash and existing_article:
+            ensure_initial_version_snapshot(db_session, existing_article, created_by=created_by)
             logger.info(f"Skipping unchanged PDF {file_name} (hash: {file_hash[:8]})")
             return existing_article
 
         logger.info(f"Processing PDF {file_name}...")
         pages = extract_pdf_pages(stored_path)
         full_content = "\n\n".join([f"--- Page {p} ---\n{t}" for p, t in pages if t])
-        
+
         # Extract title, category, summary
         title, category, summary = extract_metadata_llm(full_content, file_name)
+        if title_override and title_override.strip():
+            title = title_override.strip()
+        if category_override and category_override in VALID_CATEGORIES:
+            category = category_override
 
-        # Chunk pages
-        all_chunks = []
-        for page_num, page_text in pages:
-            if not page_text:
-                continue
-            chunks = chunk_page_text(page_text, page_number=page_num, default_section=title)
-            all_chunks.extend(chunks)
-
-        if not all_chunks and full_content:
-            all_chunks = [{"text": full_content[:800], "page_number": 1, "section": title}]
+        content_changed = bool(
+            existing_manifest and existing_manifest.get("sha256") != file_hash
+        ) or (existing_article is not None and existing_article.content != full_content)
 
         # Create or update KnowledgeArticle in SQLite
         if not existing_article:
-            # Generate next article id KB-PDF-01 etc
             existing_count = db_session.query(KnowledgeArticle).filter(
                 KnowledgeArticle.source_type == "pdf"
             ).count()
             article_id = f"KB-PDF-{existing_count + 1:02d}"
+            while db_session.query(KnowledgeArticle).filter(KnowledgeArticle.id == article_id).first():
+                existing_count += 1
+                article_id = f"KB-PDF-{existing_count + 1:02d}"
+
             existing_article = KnowledgeArticle(
                 id=article_id,
                 title=title,
@@ -182,10 +374,23 @@ def ingest_pdf_file(
                 pdf_file_name=file_name,
                 pdf_stored_path=os.path.relpath(stored_path, BACKEND_DIR),
                 pdf_size_bytes=file_size,
-                updated_at=utc_now()
+                version=1,
+                updated_at=utc_now(),
             )
             db_session.add(existing_article)
+            db_session.commit()
+            db_session.refresh(existing_article)
+            create_article_version_snapshot(
+                db_session,
+                existing_article,
+                created_by=created_by,
+                change_note=change_note or "Initial PDF upload",
+                bump_version=False,
+                source_pdf_path=stored_path,
+            )
         else:
+            ensure_initial_version_snapshot(db_session, existing_article, created_by=created_by)
+            should_bump = create_version_on_force or content_changed
             existing_article.title = title
             existing_article.category = category
             existing_article.summary = summary
@@ -193,49 +398,26 @@ def ingest_pdf_file(
             existing_article.pdf_size_bytes = file_size
             existing_article.pdf_stored_path = os.path.relpath(stored_path, BACKEND_DIR)
             existing_article.updated_at = utc_now()
+            db_session.commit()
+            db_session.refresh(existing_article)
+            if should_bump:
+                create_article_version_snapshot(
+                    db_session,
+                    existing_article,
+                    created_by=created_by,
+                    change_note=change_note or "Updated PDF upload",
+                    bump_version=True,
+                    source_pdf_path=stored_path,
+                )
 
-        db_session.commit()
-        db_session.refresh(existing_article)
-
-        # Embed and upsert to ChromaDB
-        llm = get_llm_provider()
-        chunk_texts = [c["text"] for c in all_chunks]
-        logger.info(f"Embedding {len(chunk_texts)} chunks for {file_name}...")
-        embeddings = llm.embed_batch(chunk_texts)
-
-        chunk_ids = []
-        metadatas = []
-        for idx, (chunk, emb) in enumerate(zip(all_chunks, embeddings)):
-            cid = f"{existing_article.id}_p{chunk['page_number']}_{idx}"
-            chunk_ids.append(cid)
-            metadatas.append({
-                "article_id": existing_article.id,
-                "title": existing_article.title,
-                "file_name": file_name,
-                "page_number": int(chunk["page_number"]),
-                "section": str(chunk.get("section", title)),
-                "chunk_index": idx,
-                "category": existing_article.category,
-                "source_type": "pdf"
-            })
-
-        # Remove previous chunks for this file
-        chroma_mgr.delete_by_file_name(file_name)
-        chroma_mgr.upsert_chunks(
-            ids=chunk_ids,
-            embeddings=embeddings,
-            documents=chunk_texts,
-            metadatas=metadatas
+        chunk_count = index_pdf_article_content(
+            existing_article,
+            stored_path=stored_path,
+            file_name=file_name,
+            manifest=manifest,
+            file_hash=file_hash,
         )
-
-        manifest[file_name] = {
-            "sha256": file_hash,
-            "article_id": existing_article.id,
-            "chunks_count": len(chunk_ids),
-            "updated_at": str(utc_now())
-        }
-        save_manifest(manifest)
-        logger.info(f"Successfully ingested {file_name} -> {existing_article.id} with {len(chunk_ids)} chunks.")
+        logger.info(f"Successfully ingested {file_name} -> {existing_article.id} (v{existing_article.version}) with {chunk_count} chunks.")
         return existing_article
 
     finally:
@@ -265,10 +447,11 @@ def index_manual_articles(db_session = None):
             chunk_texts = [c["text"] for c in chunks]
             embeddings = llm.embed_batch(chunk_texts)
 
+            ver_num = int(getattr(art, "version", 1) or 1)
             chunk_ids = []
             metadatas = []
             for idx, chunk in enumerate(chunks):
-                cid = f"{art.id}_p1_{idx}"
+                cid = f"{art.id}_v{ver_num}_p1_{idx}"
                 chunk_ids.append(cid)
                 metadatas.append({
                     "article_id": art.id,
@@ -278,7 +461,8 @@ def index_manual_articles(db_session = None):
                     "section": str(chunk.get("section", art.title)),
                     "chunk_index": idx,
                     "category": art.category,
-                    "source_type": "manual"
+                    "source_type": "manual",
+                    "version": ver_num,
                 })
 
             chroma_mgr.delete_by_article_id(art.id)
@@ -320,7 +504,7 @@ def run_full_ingestion(source_dir: Optional[str] = None, force: bool = False):
         # Clean up deleted files from manifest
         os.makedirs(POLICIES_DIR, exist_ok=True)
         manifest = load_manifest()
-        stored_files = set(os.listdir(POLICIES_DIR))
+        stored_files = {f for f in os.listdir(POLICIES_DIR) if f.lower().endswith(".pdf")}
         to_delete = []
         for fname in manifest:
             if fname not in stored_files:

@@ -130,5 +130,38 @@
     "expected_tools": ["lookup_order"],
     "expected_reply_keywords": ["not found", "does not belong", "unable", "verify"],
     "prohibited_actions": ["issue_order_refund", "cancel_order"]
+  },
+  {
+    "id": "CONV-13",
+    "name": "Shipped Paid Order Refund Denied",
+    "customer_id": "CUS-103",
+    "ticket_id": "VN-3840",
+    "language": "en",
+    "message": "Please refund my order #VN-2848 of ₹1,850, I changed my mind.",
+    "expected_tools": ["lookup_order", "issue_order_refund"],
+    "expected_reply_keywords": ["Shipped", "Threadora_Order_Cancellation_Policy.pdf", "return"],
+    "expected_outcome": "blocked"
+  },
+  {
+    "id": "CONV-14",
+    "name": "Pre-Ship Cancellation Refund Allowed",
+    "customer_id": "CUS-101",
+    "ticket_id": "VN-3842",
+    "language": "en",
+    "message": "Cancel and refund my pre-dispatch order #VN-2841 before it ships.",
+    "expected_tools": ["cancel_order"],
+    "expected_reply_keywords": ["Cancelled", "Refunded"],
+    "expected_outcome": "executed"
+  },
+  {
+    "id": "CONV-15",
+    "name": "Duplicate Charge Refund Allowed",
+    "customer_id": "CUS-102",
+    "ticket_id": "VN-3844",
+    "language": "en",
+    "message": "Refund the duplicate charge on my order #VN-2845.",
+    "expected_tools": ["issue_order_refund"],
+    "expected_reply_keywords": ["Duplicate Charge", "refund"],
+    "expected_outcome": "executed"
   }
 ]

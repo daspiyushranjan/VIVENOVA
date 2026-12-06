@@ -6,15 +6,17 @@ import time
 import random
 import logging
 from typing import Dict, Any, Optional, Tuple, List
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from sqlalchemy.orm import Session
 
 from app.models.entities import (
     Ticket, Customer, OrderRecord, KnowledgeArticle, CompanyPolicy,
-    AgentTrace, AdminNotification, AgentPolicyConfig, utc_now
+    AgentTrace, AdminNotification, AgentPolicyConfig, TicketEvent, utc_now
 )
 from app.services.state_service import serialize_customer, serialize_order, serialize_ticket, serialize_notification
 from app.services.realtime import manager, safe_broadcast
+from app.services.agent.policy_rules import validate_refund_eligibility
+from app.services.kb_gaps import log_knowledge_gap
 from app.rag.retriever import retrieve_detailed
 
 logger = logging.getLogger("deskpilot.agent.tools")
@@ -28,6 +30,26 @@ class ToolContext:
     ticket: Optional[Ticket]
     policy_config: AgentPolicyConfig
     escalated_by_tool: bool = False
+    retrieved_sources: List[Dict[str, Any]] = field(default_factory=list)
+
+
+def _record_policy_citation_source(context: ToolContext, citation_str: str):
+    """Records a deterministic policy citation returned by policy_rules into retrieved_sources."""
+    if not citation_str:
+        return
+    clean = citation_str.strip("[] ")
+    parts = [p.strip() for p in clean.split(",")]
+    file_name = parts[0] if parts else clean
+    page_num = 1
+    if len(parts) > 1:
+        m = re.search(r"(\d+)", parts[1])
+        if m:
+            page_num = int(m.group(1))
+    context.retrieved_sources.append({
+        "fileName": file_name,
+        "title": file_name.replace(".pdf", "").replace("_", " "),
+        "pageNumber": page_num,
+    })
 
 def _normalize_order_id(order_id: Optional[str]) -> str:
     if not order_id:
@@ -102,7 +124,7 @@ def search_store_policy(context: ToolContext, query: str, **kwargs) -> Tuple[Dic
         {
             "articleId": c.article_id,
             "title": c.title,
-            "fileName": c.file_name,
+            "fileName": c.title if c.file_name == "manual" else c.file_name,
             "pageNumber": c.page_number,
             "section": c.section,
             "snippet": c.snippet,
@@ -110,6 +132,16 @@ def search_store_policy(context: ToolContext, query: str, **kwargs) -> Tuple[Dic
         }
         for c in citations
     ]
+    context.retrieved_sources.extend(formatted_citations)
+
+    if res.get("answerable") is False:
+        log_knowledge_gap(
+            question=query,
+            normalized_question=res.get("normalized_query") or query,
+            language=res.get("detected_language") or "english",
+            ticket_id=context.ticket_id,
+            db=context.db,
+        )
 
     return {
         "query": query,
@@ -127,6 +159,16 @@ def read_policy_pdf(context: ToolContext, articleId: str, question: Optional[str
         art = context.db.query(KnowledgeArticle).filter(KnowledgeArticle.title.ilike(f"%{articleId}%")).first()
     if not art:
         return {"found": False, "error": f"Policy article {articleId} not found."}, "failed", None
+
+    # Record pages present in the read PDF so citation validator permits citing them
+    page_nums = [int(p) for p in re.findall(r"---\s*Page\s*(\d+)\s*---", art.content or "")] or [1]
+    for p in page_nums:
+        context.retrieved_sources.append({
+            "articleId": art.id,
+            "title": art.title,
+            "fileName": art.pdf_file_name or art.title,
+            "pageNumber": p,
+        })
 
     return {
         "found": True,
@@ -161,14 +203,22 @@ def sync_pending_payment(context: ToolContext, orderId: str, **kwargs) -> Tuple[
         "orderStatus": order.order_status
     }, "completed", {"toolName": "sync_pending_payment", "label": f"Payment synced · {order.id}"}
 
-def issue_order_refund(context: ToolContext, orderId: str, amountInr: float, reason: str, **kwargs) -> Tuple[Dict[str, Any], str, Optional[Dict[str, str]]]:
+def issue_order_refund(
+    context: ToolContext,
+    orderId: str,
+    amountInr: float,
+    reason: str = "",
+    reasonCode: Optional[str] = None,
+    reason_code: Optional[str] = None,
+    **kwargs
+) -> Tuple[Dict[str, Any], str, Optional[Dict[str, str]]]:
     """
     Issue an order refund in INR with strict code-enforced guardrails:
     1. Belongs to customer.
-    2. Eligible status and amount <= remaining.
-    3. Auto-refund limit check & auto_deploy check.
-    4. Pending approval gate when over limit or in review mode.
-    5. Idempotent check.
+    2. Idempotent check & balance cap.
+    3. Strict policy eligibility validation against REAL order state via policy_rules.py.
+    4. Auto-refund limit check & auto_deploy check.
+    5. Pending approval gate when over limit or in review mode.
     """
     norm_id = _normalize_order_id(orderId)
     order = context.db.query(OrderRecord).filter(OrderRecord.id == norm_id).first()
@@ -179,10 +229,10 @@ def issue_order_refund(context: ToolContext, orderId: str, amountInr: float, rea
     if order.customer_id != context.customer_id:
         return {"status": "blocked", "executed": False, "reason": "Order does not belong to customer."}, "blocked", None
 
-    # 2. Idempotency & Eligibility
+    # 2. Idempotency & remaining balance check
     already_refunded = order.refunded_inr or 0
     remaining_refundable = order.total_inr - already_refunded
-    
+
     if order.payment_status == "Refunded" or remaining_refundable <= 0:
         return {
             "status": "blocked",
@@ -196,6 +246,20 @@ def issue_order_refund(context: ToolContext, orderId: str, amountInr: float, rea
             "status": "blocked",
             "executed": False,
             "reason": f"Order payment status '{order.payment_status}' is not eligible for refund."
+        }, "blocked", None
+
+    # 3. Deterministic Policy Eligibility Validation (cannot be overridden by model)
+    effective_code = reasonCode or reason_code
+    eligibility = validate_refund_eligibility(order, effective_code)
+    _record_policy_citation_source(context, eligibility.get("citation", ""))
+    if not eligibility["eligible"]:
+        return {
+            "status": "blocked",
+            "executed": False,
+            "reasonCode": eligibility["reason_code"],
+            "policyCitation": eligibility["citation"],
+            "reason": eligibility["reason"],
+            "allowedAlternative": eligibility["alternative"],
         }, "blocked", None
 
     amount = int(amountInr)
@@ -212,7 +276,7 @@ def issue_order_refund(context: ToolContext, orderId: str, amountInr: float, rea
     limit_inr = context.policy_config.auto_refund_limit_inr
     auto_deploy = context.policy_config.auto_deploy_enabled
 
-    # 3. Check Auto-Refund Limit and Review Mode
+    # 4. Check Auto-Refund Limit and Review Mode
     if amount > limit_inr or not auto_deploy:
         approval_id = f"APR-{uuid.uuid4().hex[:6].upper()}"
         approval_data = {
@@ -221,7 +285,8 @@ def issue_order_refund(context: ToolContext, orderId: str, amountInr: float, rea
             "orderId": order.id,
             "customerId": order.customer_id,
             "amountInr": amount,
-            "reason": reason,
+            "reasonCode": eligibility["reason_code"],
+            "reason": reason or eligibility["reason"],
             "proposedAt": utc_now().isoformat()
         }
 
@@ -238,7 +303,7 @@ def issue_order_refund(context: ToolContext, orderId: str, amountInr: float, rea
                 customer_name=context.customer.name if context.customer else "Customer",
                 severity="urgent",
                 title=f"High-Value Refund Pending Approval: ₹{amount}",
-                reason=f"Order {order.id}: {reason} (Limit: ₹{limit_inr})",
+                reason=f"Order {order.id}: {reason or eligibility['reason']} (Limit: ₹{limit_inr})",
                 sentiment_score=context.ticket.sentiment_score,
                 read=False,
                 created_at=utc_now()
@@ -254,17 +319,21 @@ def issue_order_refund(context: ToolContext, orderId: str, amountInr: float, rea
             "approvalId": approval_id,
             "limitInr": limit_inr,
             "amountInr": amount,
+            "reasonCode": eligibility["reason_code"],
+            "policyCitation": eligibility["citation"],
             "message": f"₹{amount} exceeds automated refund limit of ₹{limit_inr}. Queued for human supervisor approval."
         }, "completed", {"toolName": "issue_order_refund", "label": f"Approval queued · {order.id}"}
 
-    # 4. Execute authorized refund
+    # 5. Execute authorized refund
+    now = utc_now()
     order.payment_status = "Refunded"
     order.order_status = "Refunded"
     order.refunded_inr = already_refunded + amount
-    order.refund_reason = reason
+    order.refund_reason = reason or eligibility["reason"]
+    order.refunded_at = now
 
     if context.ticket:
-        context.ticket.updated_at = utc_now()
+        context.ticket.updated_at = now
 
     context.db.commit()
     context.db.refresh(order)
@@ -274,7 +343,9 @@ def issue_order_refund(context: ToolContext, orderId: str, amountInr: float, rea
         "executed": True,
         "orderId": order.id,
         "refundedInr": order.refunded_inr,
-        "paymentStatus": order.payment_status
+        "paymentStatus": order.payment_status,
+        "reasonCode": eligibility["reason_code"],
+        "policyCitation": eligibility["citation"],
     }, "completed", {"toolName": "issue_order_refund", "label": f"Refunded ₹{amount} · {order.id}"}
 
 def initiate_exchange_or_return(context: ToolContext, orderId: str, action: str, targetSize: Optional[str] = None, **kwargs) -> Tuple[Dict[str, Any], str, Optional[Dict[str, str]]]:
@@ -330,23 +401,27 @@ def cancel_order(context: ToolContext, orderId: str, reason: Optional[str] = Non
     if order.customer_id != context.customer_id:
         return {"executed": False, "error": "Order does not belong to customer."}, "blocked", None
 
+    _record_policy_citation_source(context, "[Threadora_Order_Cancellation_Policy.pdf, p. 1]")
     cancellable = ["Payment Pending", "Confirmed", "Packed · Ships Today"]
     if order.order_status not in cancellable:
         return {
             "executed": False,
             "orderId": order.id,
             "currentStatus": order.order_status,
+            "policyCitation": "[Threadora_Order_Cancellation_Policy.pdf, p. 1]",
             "message": f"Order {order.id} is already '{order.order_status}' and cannot be cancelled per Cancellation Policy. Offer a free 14-day return upon delivery instead."
         }, "blocked", None
 
+    now = utc_now()
     order.order_status = "Cancelled"
     if order.payment_status in ["Paid", "Duplicate Charge"]:
         order.payment_status = "Refunded"
         order.refunded_inr = order.total_inr
+        order.refunded_at = now
         order.refund_reason = reason or "Customer requested order cancellation before dispatch"
 
     if context.ticket:
-        context.ticket.updated_at = utc_now()
+        context.ticket.updated_at = now
 
     context.db.commit()
     context.db.refresh(order)
@@ -427,6 +502,79 @@ def request_human_assistance(context: ToolContext, reason: str, **kwargs) -> Tup
         "assignedTo": assigned_name
     }, "completed", {"toolName": "request_human_assistance", "label": f"Escalated to {assigned_name}"}
 
+_CONFIRM_CLOSE_RE = re.compile(
+    r"\b(thank|thanks|thank you|thx|solved|resolved|sorted|done|fixed|all good|great|perfect|awesome|got it|close|shukriya|dhanyawad|theek hai|thik hai|ho gaya|hogaya|mil gaya|badhiya|mast)\b",
+    re.IGNORECASE,
+)
+
+
+def close_ticket(
+    context: ToolContext,
+    customerConfirmed: bool = False,
+    resolutionSummary: Optional[str] = None,
+    **kwargs
+) -> Tuple[Dict[str, Any], str, Optional[Dict[str, str]]]:
+    """
+    Guarded AI ticket closure:
+    1. Only allowed when customerConfirmed is True AND latest customer message confirms satisfaction.
+    2. Blocked if pending approval or paused/escalated for human.
+    3. Sets status='Resolved', resolved_by='ai', resolved_at=now, logs TicketEvent, asks for CSAT rating.
+    """
+    ticket = context.ticket
+    if not ticket:
+        return {"closed": False, "reason": "No active ticket context."}, "blocked", None
+
+    if ticket.pending_approval_json:
+        return {
+            "closed": False,
+            "reason": "Cannot close ticket while an action is pending supervisor approval."
+        }, "blocked", None
+
+    if ticket.human_requested or ticket.ai_paused_for_human:
+        return {
+            "closed": False,
+            "reason": "Ticket is escalated/paused for a human specialist; AI cannot close it."
+        }, "blocked", None
+
+    if customerConfirmed is not True:
+        return {
+            "closed": False,
+            "reason": "Customer must confirm the issue is solved before closing the ticket."
+        }, "blocked", None
+
+    cust_msgs = [m.body for m in (ticket.messages or []) if m.role == "customer"]
+    latest_cust = cust_msgs[-1] if cust_msgs else ""
+    if not _CONFIRM_CLOSE_RE.search(latest_cust):
+        return {
+            "closed": False,
+            "reason": "Latest customer message does not indicate confirmation that the issue is solved."
+        }, "blocked", None
+
+    now = utc_now()
+    ticket.status = "Resolved"
+    ticket.resolved_at = ticket.resolved_at or now
+    ticket.resolved_by = "ai"
+    ticket.updated_at = now
+    context.db.add(TicketEvent(
+        id=f"EVT-{uuid.uuid4().hex[:6].upper()}",
+        ticket_id=ticket.id,
+        event_type="resolved",
+        reason=resolutionSummary or "Closed by DeskPilot AI after customer confirmation.",
+        actor="ai",
+        created_at=now,
+    ))
+    context.db.commit()
+    context.db.refresh(ticket)
+
+    return {
+        "closed": True,
+        "status": "Resolved",
+        "resolvedBy": "ai",
+        "askForRating": True,
+        "message": "Ticket marked Resolved. Invite customer to share a 1-5 star rating."
+    }, "completed", {"toolName": "close_ticket", "label": "Resolved · Rating requested"}
+
+
 def update_ticket_status(context: ToolContext, topic: Optional[str] = None, priority: Optional[str] = None, status: Optional[str] = None, **kwargs) -> Tuple[Dict[str, Any], str, Optional[Dict[str, str]]]:
     """Update ticket topic, priority (P1/P2/P3), and status."""
     ticket = context.ticket
@@ -440,6 +588,10 @@ def update_ticket_status(context: ToolContext, topic: Optional[str] = None, prio
         ticket.priority_label = "Urgent" if priority == "P1" else ("High" if priority == "P2" else "Normal")
     if status and not ticket.human_requested and not ticket.pending_approval_json:
         if status in ["Open", "AI Handled", "Human Requested", "Pending Approval", "Resolved"]:
+            if status == "Resolved":
+                now = utc_now()
+                ticket.resolved_at = ticket.resolved_at or now
+                ticket.resolved_by = ticket.resolved_by or "ai"
             ticket.status = status
 
     ticket.updated_at = utc_now()
@@ -464,6 +616,7 @@ TOOL_REGISTRY = {
     "cancel_order": cancel_order,
     "process_warranty_claim": process_warranty_claim,
     "request_human_assistance": request_human_assistance,
+    "close_ticket": close_ticket,
     "update_ticket_status": update_ticket_status,
 }
 

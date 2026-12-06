@@ -4,10 +4,13 @@ import { LoginModal } from './components/LoginModal';
 import { StorefrontWebsite } from './components/StorefrontWebsite';
 import type {
   AgentPolicyConfig,
+  AnalyticsReport,
   AuthUser,
   CompanyPolicy,
   DeskState,
   KnowledgeArticle,
+  KnowledgeArticleVersion,
+  KnowledgeGap,
   OrderRecord,
   Ticket,
   TicketPriority,
@@ -577,6 +580,87 @@ export default function App() {
     if (data.state) setState(data.state);
   };
 
+  const handleSubmitCsat = async (
+    ticketId: string,
+    score: number,
+    comment?: string
+  ) => {
+    const data = await apiJson<{ state?: DeskState }>(
+      `/api/tickets/${ticketId}/csat`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ score, comment }),
+      },
+      'Failed to submit rating.'
+    );
+    if (data.state) setState(data.state);
+  };
+
+  const handleFetchAnalytics = useCallback(
+    async (range: 'today' | '7d' | '30d'): Promise<AnalyticsReport> => {
+      return apiJson<AnalyticsReport>(
+        `/api/analytics?range=${range}`,
+        {},
+        'Failed to load analytics.'
+      );
+    },
+    [apiJson]
+  );
+
+  const handleFetchKbGaps = useCallback(async (): Promise<KnowledgeGap[]> => {
+    const data = await apiJson<{ gaps?: KnowledgeGap[] }>(
+      '/api/kb/gaps',
+      {},
+      'Failed to load unanswered questions.'
+    );
+    return data.gaps ?? [];
+  }, [apiJson]);
+
+  const handleDismissKbGap = async (gapId: string) => {
+    await apiJson(
+      `/api/kb/gaps/${gapId}/dismiss`,
+      { method: 'POST' },
+      'Failed to dismiss question.'
+    );
+  };
+
+  const handleFetchKbVersions = useCallback(
+    async (
+      articleId: string
+    ): Promise<{ currentVersion: number; versions: KnowledgeArticleVersion[] }> => {
+      const data = await apiJson<{
+        currentVersion?: number;
+        versions?: KnowledgeArticleVersion[];
+      }>(
+        `/api/kb/${articleId}/versions`,
+        {},
+        'Failed to load article history.'
+      );
+      return {
+        currentVersion: data.currentVersion ?? 1,
+        versions: data.versions ?? [],
+      };
+    },
+    [apiJson]
+  );
+
+  const handleRollbackKbVersion = async (
+    articleId: string,
+    version: number
+  ): Promise<KnowledgeArticleVersion[]> => {
+    const data = await apiJson<{
+      versions?: KnowledgeArticleVersion[];
+      state?: DeskState;
+    }>(
+      `/api/kb/${articleId}/rollback/${version}`,
+      { method: 'POST' },
+      'Failed to restore article version.'
+    );
+    if (data.state) setState(data.state);
+    return data.versions ?? [];
+  };
+
   if (loading) {
     return (
       <div className="min-h-screen bg-[#FAF9F6] flex items-center justify-center text-sm text-stone-500">
@@ -633,6 +717,11 @@ export default function App() {
           onDeleteCompanyPolicy={handleDeleteCompanyPolicy}
           onMarkNotificationRead={handleMarkNotificationRead}
           onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
+          onFetchAnalytics={handleFetchAnalytics}
+          onFetchKbGaps={handleFetchKbGaps}
+          onDismissKbGap={handleDismissKbGap}
+          onFetchKbVersions={handleFetchKbVersions}
+          onRollbackKbVersion={handleRollbackKbVersion}
         />
       ) : (
         <StorefrontWebsite
@@ -647,6 +736,7 @@ export default function App() {
           onCreateTicket={handleCreateTicket}
           onSendTicketReply={handleSendCustomerReply}
           onRequestHumanAssistance={handleRequestHumanAssistance}
+          onSubmitCsat={handleSubmitCsat}
         />
       )}
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  BarChart3,
   Bell,
   Check,
   ChevronDown,
@@ -8,6 +9,8 @@ import {
   Download,
   ExternalLink,
   FileText,
+  HelpCircle,
+  History,
   Loader2,
   LogOut,
   MessageSquare,
@@ -20,20 +23,24 @@ import {
   ShieldCheck,
   Sliders,
   Sparkles,
+  Star,
   Trash2,
   Upload,
 } from 'lucide-react';
 import type {
   AgentPolicyConfig,
+  AnalyticsReport,
   AuthUser,
   CompanyPolicy,
   DeskState,
   KnowledgeArticle,
+  KnowledgeArticleVersion,
+  KnowledgeGap,
   TicketPriority,
   TicketStatus,
 } from '../types';
 
-type AdminTab = 'inbox' | 'policies' | 'automation' | 'orders';
+type AdminTab = 'inbox' | 'analytics' | 'policies' | 'automation' | 'orders';
 
 interface DeskPilotAdminProps {
   user: AuthUser;
@@ -89,6 +96,16 @@ interface DeskPilotAdminProps {
   onDeleteCompanyPolicy: (id: string) => Promise<void>;
   onMarkNotificationRead: (id: string) => Promise<void>;
   onMarkAllNotificationsRead: () => Promise<void>;
+  onFetchAnalytics?: (range: 'today' | '7d' | '30d') => Promise<AnalyticsReport>;
+  onFetchKbGaps?: () => Promise<KnowledgeGap[]>;
+  onDismissKbGap?: (gapId: string) => Promise<void>;
+  onFetchKbVersions?: (
+    articleId: string
+  ) => Promise<{ currentVersion: number; versions: KnowledgeArticleVersion[] }>;
+  onRollbackKbVersion?: (
+    articleId: string,
+    version: number
+  ) => Promise<KnowledgeArticleVersion[]>;
 }
 
 function formatInr(amount: number): string {
@@ -166,6 +183,11 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
   onDeleteCompanyPolicy,
   onMarkNotificationRead,
   onMarkAllNotificationsRead,
+  onFetchAnalytics,
+  onFetchKbGaps,
+  onDismissKbGap,
+  onFetchKbVersions,
+  onRollbackKbVersion,
 }) => {
   const [activeTab, setActiveTab] = useState<AdminTab>('inbox');
   const [searchQuery, setSearchQuery] = useState('');
@@ -235,6 +257,54 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
   const [uploadingPdf, setUploadingPdf] = useState(false);
   const [pdfUploadError, setPdfUploadError] = useState<string | null>(null);
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Analytics tab state
+  const [analyticsRange, setAnalyticsRange] = useState<'today' | '7d' | '30d'>('7d');
+  const [analyticsData, setAnalyticsData] = useState<AnalyticsReport | null>(null);
+  const [loadingAnalytics, setLoadingAnalytics] = useState(false);
+
+  // Knowledge gaps & KB version history state
+  const [kbGaps, setKbGaps] = useState<KnowledgeGap[]>([]);
+  const [loadingGaps, setLoadingGaps] = useState(false);
+  const [openVersionsKbId, setOpenVersionsKbId] = useState<string | null>(null);
+  const [kbVersionsMap, setKbVersionsMap] = useState<Record<string, KnowledgeArticleVersion[]>>({});
+  const [loadingVersionsId, setLoadingVersionsId] = useState<string | null>(null);
+  const [rollingBackVersion, setRollingBackVersion] = useState<string | null>(null);
+  const kbTitleInputRef = useRef<HTMLInputElement | null>(null);
+
+  const loadAnalytics = async (range: 'today' | '7d' | '30d' = analyticsRange) => {
+    if (!onFetchAnalytics) return;
+    setLoadingAnalytics(true);
+    try {
+      const report = await onFetchAnalytics(range);
+      setAnalyticsData(report);
+    } catch (err) {
+      setAdminError(err instanceof Error ? err.message : 'Failed to load analytics.');
+    } finally {
+      setLoadingAnalytics(false);
+    }
+  };
+
+  const loadKbGaps = async () => {
+    if (!onFetchKbGaps) return;
+    setLoadingGaps(true);
+    try {
+      const list = await onFetchKbGaps();
+      setKbGaps(list);
+    } catch (err) {
+      setAdminError(err instanceof Error ? err.message : 'Failed to load unanswered questions.');
+    } finally {
+      setLoadingGaps(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'analytics') {
+      void loadAnalytics(analyticsRange);
+    } else if (activeTab === 'policies') {
+      void loadKbGaps();
+    }
+  }, [activeTab, analyticsRange]);
 
   useEffect(() => {
     setPolicyForm(state.policy);
@@ -440,6 +510,9 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
       });
       setKbTitle('');
       setKbContent('');
+      await loadKbGaps();
+      setNotice('Knowledge rule added and open knowledge gaps re-checked.');
+      setTimeout(() => setNotice(null), 3500);
     } catch (err) {
       setAdminError(
         err instanceof Error ? err.message : 'Failed to create knowledge rule.'
@@ -492,9 +565,14 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
         pdfInputRef.current.value = '';
       }
       setNotice(
-        `Gemini read "${uploaded.pdfFileName || uploaded.title}" and activated it in the Store Policy Knowledge Base.`
+        `Gemini read "${uploaded.pdfFileName || uploaded.title}" (v${uploaded.version ?? 1}) and activated it in the Store Policy Knowledge Base.`
       );
       setTimeout(() => setNotice(null), 5000);
+      await loadKbGaps();
+      if (openVersionsKbId === uploaded.id && onFetchKbVersions) {
+        const vRes = await onFetchKbVersions(uploaded.id);
+        setKbVersionsMap((prev) => ({ ...prev, [uploaded.id]: vRes.versions }));
+      }
     } catch (err) {
       setPdfUploadError(
         err instanceof Error ? err.message : 'Failed to upload and read PDF.'
@@ -559,6 +637,66 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
     setEditingKbId(null);
     setNotice('Policy knowledge rule updated for DeskPilot AI.');
     setTimeout(() => setNotice(null), 3000);
+    await loadKbGaps();
+    if (openVersionsKbId === id && onFetchKbVersions) {
+      const vRes = await onFetchKbVersions(id);
+      setKbVersionsMap((prev) => ({ ...prev, [id]: vRes.versions }));
+    }
+  };
+
+  const handleToggleVersions = async (articleId: string) => {
+    if (openVersionsKbId === articleId) {
+      setOpenVersionsKbId(null);
+      return;
+    }
+    setOpenVersionsKbId(articleId);
+    if (!onFetchKbVersions) return;
+    setLoadingVersionsId(articleId);
+    try {
+      const res = await onFetchKbVersions(articleId);
+      setKbVersionsMap((prev) => ({ ...prev, [articleId]: res.versions }));
+    } catch (err) {
+      setAdminError(err instanceof Error ? err.message : 'Failed to load version history.');
+    } finally {
+      setLoadingVersionsId(null);
+    }
+  };
+
+  const handleRollbackVersion = async (articleId: string, version: number) => {
+    if (!onRollbackKbVersion) return;
+    const key = `${articleId}:${version}`;
+    setRollingBackVersion(key);
+    setAdminError(null);
+    try {
+      const updatedVersions = await onRollbackKbVersion(articleId, version);
+      setKbVersionsMap((prev) => ({ ...prev, [articleId]: updatedVersions }));
+      setNotice(`Restored ${articleId} to v${version} and re-indexed ChromaDB.`);
+      setTimeout(() => setNotice(null), 3500);
+      await loadKbGaps();
+    } catch (err) {
+      setAdminError(err instanceof Error ? err.message : 'Rollback failed.');
+    } finally {
+      setRollingBackVersion(null);
+    }
+  };
+
+  const handleCreateArticleFromGap = (gap: KnowledgeGap) => {
+    setCreatePolicyMode('kb');
+    setKbTitle(gap.question);
+    setKbContent('');
+    setNotice('Prefilled AI rule title from unanswered question. Author the policy content and click Add AI Knowledge Rule.');
+    setTimeout(() => setNotice(null), 5000);
+    setTimeout(() => kbTitleInputRef.current?.focus(), 50);
+  };
+
+  const handleDismissGap = async (gapId: string) => {
+    if (!onDismissKbGap) return;
+    try {
+      await onDismissKbGap(gapId);
+      await loadKbGaps();
+    } catch (err) {
+      setAdminError(err instanceof Error ? err.message : 'Failed to dismiss gap.');
+    }
   };
 
   const handleStartEditPolicy = (policyDoc: CompanyPolicy) => {
@@ -626,6 +764,19 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
               }`}
             >
               <MessageSquare className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('analytics')}
+              title="Support Analytics & KPIs"
+              className={`w-9 h-9 rounded-lg flex items-center justify-center transition-colors ${
+                activeTab === 'analytics'
+                  ? 'bg-white/[0.1] text-white'
+                  : 'text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.04]'
+              }`}
+            >
+              <BarChart3 className="h-4 w-4" />
             </button>
 
             <button
@@ -728,6 +879,19 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
                   className="w-full pl-8 pr-3 py-2 text-xs bg-[#1C1E22] border border-white/[0.08] rounded-lg text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:border-[#F5B74B]/60"
                 />
               </div>
+
+              {state.analyticsSummary && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('analytics')}
+                  className="mt-2.5 w-full px-2.5 py-1.5 rounded-lg bg-[#1C1E22] border border-white/[0.06] hover:border-white/[0.14] flex items-center justify-between text-[11px] transition-colors"
+                >
+                  <span className="text-zinc-400">AI resolution today</span>
+                  <span className="font-mono font-semibold text-emerald-400 tabular-nums">
+                    {state.analyticsSummary.aiResolutionRateToday}%
+                  </span>
+                </button>
+              )}
             </div>
 
             <div className="flex-1 overflow-y-auto px-3 pb-4 space-y-4">
@@ -1725,6 +1889,315 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
             </aside>
           )}
         </div>
+      ) : activeTab === 'analytics' ? (
+        <div className="flex-1 overflow-y-auto p-8 max-w-6xl space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h1 className="font-display text-xl font-semibold text-white">
+                Support Analytics &amp; KPIs
+              </h1>
+              <p className="mt-1 text-sm text-zinc-400">
+                Unified metrics computed live from support conversations, SLA timers, CSAT ratings, refunds, and knowledge gaps.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="flex items-center bg-[#191B1F] border border-white/[0.08] rounded-lg p-1 text-xs">
+                {(
+                  [
+                    { key: 'today', label: 'Today' },
+                    { key: '7d', label: 'Last 7 Days' },
+                    { key: '30d', label: 'Last 30 Days' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => setAnalyticsRange(item.key)}
+                    className={`px-3 py-1.5 rounded-md font-medium transition-colors ${
+                      analyticsRange === item.key
+                        ? 'bg-[#F5B74B] text-[#141518]'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadAnalytics(analyticsRange)}
+                disabled={loadingAnalytics}
+                className="px-3 py-2 text-xs font-medium text-zinc-200 border border-white/[0.1] rounded-lg hover:bg-white/[0.05] inline-flex items-center gap-1.5"
+              >
+                <RotateCcw className={`h-3.5 w-3.5 ${loadingAnalytics ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+            </div>
+          </div>
+
+          {loadingAnalytics && !analyticsData ? (
+            <div className="bg-[#191B1F] border border-white/[0.08] rounded-xl p-10 text-center text-xs text-zinc-400 flex items-center justify-center gap-2">
+              <Loader2 className="h-4 w-4 animate-spin text-[#F5B74B]" />
+              <span>Computing analytics...</span>
+            </div>
+          ) : !analyticsData || analyticsData.totalTickets === 0 ? (
+            <div className="bg-[#191B1F] border border-white/[0.08] rounded-xl p-10 text-center space-y-2">
+              <div className="text-sm font-semibold text-white">No ticket activity in this range</div>
+              <p className="text-xs text-zinc-400">
+                Switch to Last 7 Days or Last 30 Days, or start a storefront conversation to see live KPIs.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-6">
+              {/* KPI Summary Row */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div className="bg-[#191B1F] border border-white/[0.08] rounded-xl p-4 space-y-1">
+                  <div className="text-[11px] uppercase tracking-wider text-zinc-400">
+                    Total Tickets · Resolved
+                  </div>
+                  <div className="text-2xl font-mono font-semibold text-white tabular-nums">
+                    {analyticsData.totalTickets}{' '}
+                    <span className="text-sm text-emerald-400 font-normal">
+                      · {analyticsData.resolvedCount} resolved
+                    </span>
+                  </div>
+                  <div className="text-xs text-zinc-500">
+                    Escalation rate: {analyticsData.escalationRate}%
+                  </div>
+                </div>
+
+                <div className="bg-[#191B1F] border border-white/[0.08] rounded-xl p-4 space-y-1">
+                  <div className="text-[11px] uppercase tracking-wider text-zinc-400">
+                    Autonomous AI Resolution Rate
+                  </div>
+                  <div className="text-2xl font-mono font-semibold text-emerald-400 tabular-nums">
+                    {analyticsData.aiResolutionRate}%
+                  </div>
+                  <div className="text-xs text-zinc-500">
+                    {analyticsData.aiResolvedWithoutHumanCount} solved by AI without human intervention
+                  </div>
+                </div>
+
+                <div className="bg-[#191B1F] border border-white/[0.08] rounded-xl p-4 space-y-1">
+                  <div className="text-[11px] uppercase tracking-wider text-zinc-400">
+                    First Response &amp; Resolution Speed
+                  </div>
+                  <div className="text-lg font-mono font-semibold text-[#F5B74B] tabular-nums">
+                    AI {analyticsData.avgFirstResponseAiSeconds != null ? `${analyticsData.avgFirstResponseAiSeconds}s` : '—'}
+                    {' · '}
+                    Human {analyticsData.avgFirstResponseHumanMinutes != null ? `${analyticsData.avgFirstResponseHumanMinutes}m` : '—'}
+                  </div>
+                  <div className="text-xs text-zinc-500">
+                    Avg resolution time:{' '}
+                    {analyticsData.avgResolutionTimeHours != null
+                      ? `${analyticsData.avgResolutionTimeHours}h`
+                      : '—'}
+                  </div>
+                </div>
+
+                <div className="bg-[#191B1F] border border-white/[0.08] rounded-xl p-4 space-y-1">
+                  <div className="text-[11px] uppercase tracking-wider text-zinc-400">
+                    SLA Compliance
+                  </div>
+                  <div className="text-2xl font-mono font-semibold text-white tabular-nums">
+                    {analyticsData.slaMetPct}%{' '}
+                    <span className="text-sm text-zinc-400 font-normal">met</span>
+                  </div>
+                  <div className="text-xs text-zinc-500">
+                    {analyticsData.slaMetCount} met ·{' '}
+                    <span className={analyticsData.slaBreachedCount > 0 ? 'text-red-400' : 'text-zinc-500'}>
+                      {analyticsData.slaBreachedCount} breached
+                    </span>
+                  </div>
+                </div>
+
+                <div className="bg-[#191B1F] border border-white/[0.08] rounded-xl p-4 space-y-1">
+                  <div className="text-[11px] uppercase tracking-wider text-zinc-400">
+                    Customer Satisfaction (CSAT)
+                  </div>
+                  <div className="text-2xl font-mono font-semibold text-[#F5B74B] tabular-nums flex items-center gap-1.5">
+                    <Star className="h-5 w-5 fill-[#F5B74B] text-[#F5B74B]" />
+                    <span>
+                      {analyticsData.csatAverage != null ? `${analyticsData.csatAverage}/5` : '—'}
+                    </span>
+                  </div>
+                  <div className="text-xs text-zinc-500">
+                    {analyticsData.csatCount} customer rating{analyticsData.csatCount === 1 ? '' : 's'}
+                  </div>
+                </div>
+
+                <div className="bg-[#191B1F] border border-white/[0.08] rounded-xl p-4 space-y-1">
+                  <div className="text-[11px] uppercase tracking-wider text-zinc-400">
+                    Refunds &amp; Open Knowledge Gaps
+                  </div>
+                  <div className="text-base font-mono font-semibold text-white tabular-nums">
+                    {analyticsData.refundsExecuted.count} executed ({formatInr(analyticsData.refundsExecuted.totalInr)})
+                  </div>
+                  <div className="text-xs text-zinc-500 flex items-center justify-between gap-2">
+                    <span>
+                      Pending: {analyticsData.refundsPending.count} ({formatInr(analyticsData.refundsPending.totalInr)})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('policies')}
+                      className="text-[#F5B74B] hover:underline"
+                    >
+                      {analyticsData.openKnowledgeGapsCount} open gaps
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* CSS / SVG Bar Breakdown Grid */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                {/* Tickets per Day SVG/CSS Bar Chart */}
+                <div className="bg-[#191B1F] border border-white/[0.08] rounded-xl p-5 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-sm font-semibold text-white">Tickets per Day</h2>
+                    <span className="text-[11px] text-zinc-400">
+                      Amber: Total · Green: Resolved
+                    </span>
+                  </div>
+                  {(() => {
+                    const maxDay = Math.max(1, ...analyticsData.ticketsPerDay.map((d) => d.count));
+                    return (
+                      <div className="h-44 flex items-end gap-2 pt-2">
+                        {analyticsData.ticketsPerDay.map((d) => {
+                          const totalH = Math.max(4, Math.round((d.count / maxDay) * 120));
+                          const resH = Math.round((d.resolved / maxDay) * 120);
+                          return (
+                            <div
+                              key={d.date}
+                              className="flex-1 flex flex-col items-center justify-end gap-1 min-w-0"
+                              title={`${d.label}: ${d.count} total, ${d.resolved} resolved`}
+                            >
+                              <span className="text-[10px] font-mono text-zinc-400 tabular-nums">
+                                {d.count}
+                              </span>
+                              <div className="w-full max-w-[24px] flex items-end gap-0.5 justify-center h-[120px]">
+                                <div
+                                  className="w-2.5 rounded-t bg-[#F5B74B]/80 transition-all"
+                                  style={{ height: `${totalH}px` }}
+                                />
+                                <div
+                                  className="w-2.5 rounded-t bg-emerald-400/80 transition-all"
+                                  style={{ height: `${resH}px` }}
+                                />
+                              </div>
+                              <span className="text-[9px] font-mono text-zinc-500 truncate w-full text-center">
+                                {d.label}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                {/* Tickets by Topic */}
+                <div className="bg-[#191B1F] border border-white/[0.08] rounded-xl p-5 space-y-3.5">
+                  <h2 className="text-sm font-semibold text-white">Tickets by Topic</h2>
+                  {analyticsData.ticketsByTopic.length === 0 ? (
+                    <div className="text-xs text-zinc-500">No topic data available.</div>
+                  ) : (
+                    (() => {
+                      const maxTopic = Math.max(1, ...analyticsData.ticketsByTopic.map((x) => x.count));
+                      return (
+                        <div className="space-y-2.5">
+                          {analyticsData.ticketsByTopic.map((item) => (
+                            <div key={item.topic} className="space-y-1">
+                              <div className="flex items-center justify-between text-xs">
+                                <span className="text-zinc-300 truncate">{item.topic}</span>
+                                <span className="font-mono text-zinc-400 tabular-nums">{item.count}</span>
+                              </div>
+                              <div className="h-2 rounded-full bg-[#111214] overflow-hidden">
+                                <div
+                                  className="h-full rounded-full bg-[#F5B74B]"
+                                  style={{ width: `${Math.round((item.count / maxTopic) * 100)}%` }}
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })()
+                  )}
+                </div>
+
+                {/* Sentiment Distribution */}
+                <div className="bg-[#191B1F] border border-white/[0.08] rounded-xl p-5 space-y-3.5">
+                  <h2 className="text-sm font-semibold text-white">Sentiment Distribution</h2>
+                  {(() => {
+                    const entries = [
+                      { label: 'Satisfied', count: analyticsData.sentimentDistribution.Satisfied || 0, color: 'bg-emerald-400' },
+                      { label: 'Neutral', count: analyticsData.sentimentDistribution.Neutral || 0, color: 'bg-zinc-400' },
+                      { label: 'Frustrated', count: analyticsData.sentimentDistribution.Frustrated || 0, color: 'bg-amber-400' },
+                      { label: 'Critical', count: analyticsData.sentimentDistribution.Critical || 0, color: 'bg-red-400' },
+                    ];
+                    const maxSent = Math.max(1, ...entries.map((e) => e.count));
+                    return (
+                      <div className="space-y-2.5">
+                        {entries.map((item) => (
+                          <div key={item.label} className="space-y-1">
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="text-zinc-300">{item.label}</span>
+                              <span className="font-mono text-zinc-400 tabular-nums">{item.count}</span>
+                            </div>
+                            <div className="h-2 rounded-full bg-[#111214] overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${item.color}`}
+                                style={{ width: `${Math.round((item.count / maxSent) * 100)}%` }}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                {/* CSAT Distribution */}
+                <div className="bg-[#191B1F] border border-white/[0.08] rounded-xl p-5 space-y-3.5">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-sm font-semibold text-white">CSAT Star Distribution</h2>
+                    <span className="text-xs font-mono text-[#F5B74B]">
+                      Avg: {analyticsData.csatAverage != null ? `${analyticsData.csatAverage}/5` : '—'}
+                    </span>
+                  </div>
+                  {(() => {
+                    const stars = ['5', '4', '3', '2', '1'];
+                    const maxCsat = Math.max(
+                      1,
+                      ...stars.map((s) => analyticsData.csatDistribution[s] || 0)
+                    );
+                    return (
+                      <div className="space-y-2.5">
+                        {stars.map((s) => {
+                          const cnt = analyticsData.csatDistribution[s] || 0;
+                          return (
+                            <div key={s} className="flex items-center gap-3 text-xs">
+                              <span className="w-8 font-mono text-zinc-300 shrink-0">{s}★</span>
+                              <div className="flex-1 h-2 rounded-full bg-[#111214] overflow-hidden">
+                                <div
+                                  className="h-full rounded-full bg-[#F5B74B]"
+                                  style={{ width: `${Math.round((cnt / maxCsat) * 100)}%` }}
+                                />
+                              </div>
+                              <span className="w-8 text-right font-mono text-zinc-400 tabular-nums">
+                                {cnt}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
       ) : activeTab === 'policies' ? (
         <div className="flex-1 overflow-y-auto p-8 max-w-6xl space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
@@ -1985,6 +2458,15 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
                                   <span className="text-xs font-mono text-[#F5B74B] shrink-0">
                                     {a.id} · {a.category}
                                   </span>
+                                  <span
+                                    className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                                      (a.version ?? 1) > 1
+                                        ? 'border-[#F5B74B]/50 bg-[#F5B74B]/15 text-[#F5B74B]'
+                                        : 'border-white/[0.1] bg-white/[0.04] text-zinc-400'
+                                    }`}
+                                  >
+                                    v{a.version ?? 1}
+                                  </span>
                                   {a.sourceType === 'pdf' && (
                                     <span className="inline-flex items-center gap-1 text-[11px] font-mono text-sky-300 truncate">
                                       <FileText className="h-3 w-3 shrink-0" />
@@ -1998,6 +2480,16 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
                                   )}
                                 </div>
                                 <div className="flex items-center gap-3 shrink-0 text-xs">
+                                  {onFetchKbVersions && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleToggleVersions(a.id)}
+                                      className="inline-flex items-center gap-1 text-[11px] text-zinc-300 hover:text-[#F5B74B] transition-colors"
+                                    >
+                                      <History className="h-3.5 w-3.5" />
+                                      <span>History</span>
+                                    </button>
+                                  )}
                                   {a.sourceType === 'pdf' && (a.pdfStoredFile || a.pdfFileName) && (
                                     <button
                                       type="button"
@@ -2095,6 +2587,58 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
                                   </p>
                                 </>
                               )}
+
+                              {openVersionsKbId === a.id && (
+                                <div className="mt-3 pt-3 border-t border-white/[0.08] space-y-2">
+                                  <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                                    Version History (Active: v{a.version ?? 1})
+                                  </div>
+                                  {loadingVersionsId === a.id ? (
+                                    <div className="text-xs text-zinc-500 flex items-center gap-1.5">
+                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                      <span>Loading versions...</span>
+                                    </div>
+                                  ) : (kbVersionsMap[a.id] ?? []).length === 0 ? (
+                                    <div className="text-xs text-zinc-500">No saved versions yet.</div>
+                                  ) : (
+                                    <div className="space-y-1.5">
+                                      {(kbVersionsMap[a.id] ?? []).map((v) => {
+                                        const isCurrent = v.version === (a.version ?? 1);
+                                        const rbKey = `${a.id}:${v.version}`;
+                                        return (
+                                          <div
+                                            key={v.id}
+                                            className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#111214] border border-white/[0.06] text-xs"
+                                          >
+                                            <div className="min-w-0">
+                                              <span className="font-mono text-[#F5B74B]">v{v.version}</span>
+                                              <span className="text-zinc-500 mx-1.5">·</span>
+                                              <span className="text-zinc-300">{v.changeNote || 'Snapshot'}</span>
+                                              <span className="text-zinc-500 ml-2 text-[11px]">
+                                                by {v.createdBy} · {formatTimeOnly(v.createdAt)}
+                                              </span>
+                                            </div>
+                                            {isCurrent ? (
+                                              <span className="text-[11px] font-medium text-emerald-400">
+                                                Active
+                                              </span>
+                                            ) : (
+                                              <button
+                                                type="button"
+                                                disabled={rollingBackVersion === rbKey}
+                                                onClick={() => void handleRollbackVersion(a.id, v.version)}
+                                                className="px-2.5 py-1 text-[11px] font-medium text-zinc-200 bg-white/[0.06] hover:bg-[#F5B74B] hover:text-[#141518] rounded transition-colors disabled:opacity-50"
+                                              >
+                                                {rollingBackVersion === rbKey ? 'Restoring...' : 'Restore'}
+                                              </button>
+                                            )}
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
                             </div>
                           );
                         })}
@@ -2105,8 +2649,73 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
               })()}
             </div>
 
-            {/* Right Column: PDF Upload (AI Reader) + Unified Policy/Rule Creator */}
+            {/* Right Column: Knowledge Gaps + PDF Upload (AI Reader) + Unified Policy/Rule Creator */}
             <div className="lg:col-span-5 space-y-5">
+              {/* Questions we could not answer (Knowledge Gaps) */}
+              <div className="bg-[#191B1F] border border-white/[0.08] rounded-xl p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                    <HelpCircle className="h-4 w-4 text-[#F5B74B]" />
+                    <span>Questions we could not answer</span>
+                  </div>
+                  <span className="text-[11px] font-mono text-zinc-400">
+                    {kbGaps.filter((g) => g.status === 'open').length} open
+                  </span>
+                </div>
+                {loadingGaps && kbGaps.length === 0 ? (
+                  <div className="text-xs text-zinc-500 flex items-center gap-1.5">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>Checking unanswered questions...</span>
+                  </div>
+                ) : kbGaps.filter((g) => g.status === 'open').length === 0 ? (
+                  <div className="text-xs text-zinc-500">
+                    No open knowledge gaps. All recent questions matched existing policy docs.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+                    {kbGaps
+                      .filter((g) => g.status === 'open')
+                      .map((gap) => (
+                        <div
+                          key={gap.id}
+                          className="p-3 rounded-lg bg-[#111214] border border-white/[0.06] space-y-2"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <p className="text-xs text-zinc-200 font-medium leading-snug">
+                              {gap.question}
+                            </p>
+                            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#F5B74B]/15 text-[#F5B74B] shrink-0">
+                              {gap.count}×
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
+                            <span>
+                              {gap.language.toUpperCase()}
+                              {gap.ticketId ? ` · ${gap.ticketId}` : ''} · {formatTimeOnly(gap.lastSeen)}
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleCreateArticleFromGap(gap)}
+                                className="text-[#F5B74B] hover:underline font-medium"
+                              >
+                                Create article
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDismissGap(gap.id)}
+                                className="text-zinc-400 hover:text-zinc-200"
+                              >
+                                Dismiss
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                )}
+              </div>
+
               <form
                 onSubmit={handleUploadPdfSubmit}
                 className="bg-[#191B1F] border border-[#F5B74B]/30 rounded-xl p-5 space-y-3.5"
@@ -2309,6 +2918,7 @@ export const DeskPilotAdmin: React.FC<DeskPilotAdminProps> = ({
                       Operational playbook rule searched by DeskPilot AI during tool execution.
                     </p>
                     <input
+                      ref={kbTitleInputRef}
                       type="text"
                       required
                       value={kbTitle}

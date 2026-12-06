@@ -63,15 +63,26 @@ FUNCTION_DECLARATIONS = [
     ),
     types.FunctionDeclaration(
         name="issue_order_refund",
-        description="Issue a refund on an order in INR. Executes immediately if at or below the autoRefundLimitInr cap; otherwise creates a Pending Approval gate for human supervisor.",
+        description="Issue a refund on an order in INR after strict policy eligibility validation. Executes immediately if eligible and at or below autoRefundLimitInr; creates Pending Approval if over limit; returns blocked if ineligible under store policy.",
         parameters=types.Schema(
             type=types.Type.OBJECT,
             properties={
                 "orderId": types.Schema(type=types.Type.STRING, description="Order number e.g. #VN-2845"),
                 "amountInr": types.Schema(type=types.Type.NUMBER, description="Refund amount in INR"),
+                "reasonCode": types.Schema(
+                    type=types.Type.STRING,
+                    description="Mandatory policy eligibility reason code",
+                    enum=[
+                        "cancel_before_shipping",
+                        "duplicate_charge",
+                        "payment_deducted_failed",
+                        "damaged_or_defective_48h",
+                        "return_approved_received",
+                    ],
+                ),
                 "reason": types.Schema(type=types.Type.STRING, description="Clear refund reason")
             },
-            required=["orderId", "amountInr", "reason"]
+            required=["orderId", "amountInr", "reasonCode", "reason"]
         )
     ),
     types.FunctionDeclaration(
@@ -120,6 +131,18 @@ FUNCTION_DECLARATIONS = [
                 "reason": types.Schema(type=types.Type.STRING, description="Concise reason why human assistance is requested")
             },
             required=["reason"]
+        )
+    ),
+    types.FunctionDeclaration(
+        name="close_ticket",
+        description="Close the ticket as Resolved (resolved_by=ai) ONLY when the customer explicitly confirms the issue is solved and no refund/action is pending approval.",
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "customerConfirmed": types.Schema(type=types.Type.BOOLEAN, description="Must be true only when customer confirmed the issue is resolved"),
+                "resolutionSummary": types.Schema(type=types.Type.STRING, description="Brief summary of resolution")
+            },
+            required=["customerConfirmed"]
         )
     ),
     types.FunctionDeclaration(

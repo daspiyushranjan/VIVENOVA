@@ -7,7 +7,7 @@ from app.database import init_db
 from app.services.sla_monitor import sla_monitor_task
 from app.services.startup_check import get_health_status, run_startup_self_check
 from app.routers import (
-    auth, state, tickets, orders, knowledge, policy, notifications, websocket
+    auth, state, tickets, orders, knowledge, policy, notifications, websocket, analytics
 )
 
 @asynccontextmanager
@@ -52,3 +52,4 @@ app.include_router(knowledge.router)
 app.include_router(policy.router)
 app.include_router(notifications.router)
 app.include_router(websocket.router)
+app.include_router(analytics.router)

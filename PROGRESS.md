@@ -175,3 +175,26 @@
     - Created `/README.md` (with Mermaid architecture diagram, <10-line setup, logins, commands, honest limitations), `/docs/DEMO_SCRIPT.md`, `/docs/EVAL_REPORT.md`, and `/docs/FEATURE_CHECKLIST.md`
   - [x] Final Verification: `npm run test:all` (62/62 pytest + Vite build) and `npm run eval:all` (4/4 eval suites) passing green
   - [x] Stretch Items (A: KB gaps, B: KB versioning, C: Resolution rate stat): skipped to stay within the 30-minute Loop 6 budget (documented honestly in `docs/FEATURE_CHECKLIST.md`)
+
+- [x] **Loop 7: Refund Eligibility, CSAT + Analytics, Knowledge Gaps & KB Versioning**
+  - [x] Deterministic Refund Policy Rules & Citation Validator (`backend/app/services/agent/policy_rules.py`, `tools.py`, `declarations.py`, `prompts.py`, `agent.py`):
+    - Codified `RefundReasonCode` (`cancel_before_shipping`, `duplicate_charge`, `payment_deducted_failed`, `damaged_or_defective_48h`, `return_approved_received`) grounded strictly in `/knowledge/*.pdf` with page citations and code-level enforcement in `issue_order_refund`
+    - Added runtime citation validator `validate_reply_citations()` stripping fabricated bracketed citations not retrieved in-turn and normalizing page numbers
+    - Kept Hero Journey Step 5 valid (`#VN-2846` pre-dispatch ₹1,850 auto-executed; `#VN-2841` pre-dispatch ₹3,450 queued for approval) and seeded `#VN-2848` (`Paid`, `Shipped`) for Meera Patel to verify policy denial + alternative offer
+  - [x] Knowledge Gaps (`kb_gaps`, `backend/app/services/kb_gaps.py`, `routers/knowledge.py`, Policies tab UI):
+    - Logs unanswerable queries grouped via embedding cosine similarity (`0.82` threshold) with exact normalized fallback
+    - Exposed `GET /api/kb/gaps` & `POST /api/kb/gaps/{id}/dismiss` (admin/agent only) and auto-resolves open gaps upon KB create/edit/PDF upload
+    - Added *"Questions we could not answer"* panel in Policies tab with `Create article` (title prefilled, human-authored body) and `Dismiss`
+  - [x] CSAT & Resolution Attribution (`tickets` columns, `close_ticket` tool, `POST /api/tickets/{id}/csat`, Storefront UI):
+    - Added `resolved_at`, `resolved_by` (`ai` | `human`), `csat_score`, `csat_comment`, `csat_at` + guarded `close_ticket` tool requiring customer confirmation
+    - Customer-only 1–5 star rating prompt in Storefront chat drawer on `Resolved` tickets (enforces ownership, 1–5 score, 500-char comment, single submission)
+  - [x] Analytics Dashboard & Historical Seed (`backend/app/services/analytics.py`, `routers/analytics.py`, `DeskPilotAdmin.tsx`, `seed_data.py`):
+    - Unified `compute_analytics()` powering `GET /api/analytics?range=today|7d|30d`, the new **Analytics** tab (CSS/SVG charts), and the Inbox sidebar `AI resolution today` stat
+    - Seeded 60 realistic 14-day historical resolved tickets (`is_historical=True`, excluded from inbox) + 10 historical refunded orders (`CUS-HIST-1`)
+  - [x] KB Versioning & Rollback (`kb_article_versions`, `ingestion.py`, `routers/knowledge.py`, Policies tab UI):
+    - Immutable snapshots + archived PDF copies in `data/policies/versions/`; re-uploading a PDF or editing an article bumps `v{N}` and indexes ONLY the active version in ChromaDB
+    - Added `GET /api/kb/{id}/versions`, `POST /api/kb/{id}/rollback/{version}`, `v{N}` badges, and inline Version History with `Restore`
+  - [x] Tests, Evals & Live Two-Session Browser Verification:
+    - Added 26 table-driven/integration tests in `backend/tests/test_loop7.py` (`FakeLLMProvider`) + 3 new agent guardrail eval scenarios (`CONV-13..15`)
+    - Verified all 5 browser scenarios across live Customer + Admin sessions without refresh
+    - Final Verification: `npm run test:all` (88/88 pytest + Vite build), `npm run eval:all` (4/4 suites: RAG 22/22 & 9/9 & 3/3, Agent 15/15, Triage 95%/90%/100%/85%, Console 6/6), and latency benchmark (`p50: 2.38s, p95: 11.88s`) passing green

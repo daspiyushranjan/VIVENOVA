@@ -102,10 +102,17 @@ Fetch the unified desk state scoped to the authenticated user's role.
       "knowledgeBase": [ ...KnowledgeArticle... ],
       "companyPolicies": [ ...CompanyPolicy... ],
       "notifications": [ ...AdminNotification... ],
-      "policy": { ...AgentPolicyConfig... }
+      "policy": { ...AgentPolicyConfig... },
+      "analyticsSummary": {
+        "aiResolutionRateToday": 75.0,
+        "resolvedToday": 3,
+        "totalToday": 4,
+        "openKnowledgeGapsCount": 0
+      }
     }
   }
   ```
+  Note: `tickets` excludes `isHistorical: true` seeded analytics rows so live inbox/storefront views stay focused. `analyticsSummary` is included for `admin` and `agent` roles using the same `compute_analytics()` logic as `/api/analytics`.
 
 ---
 
@@ -313,6 +320,17 @@ Retrieve operational event history for a ticket (triage, routing, SLA warnings/b
   }
   ```
 
+### 3.13 POST /api/tickets/{id}/csat [Loop 7]
+Customer submits a 1–5 star CSAT rating once on their own `Resolved` ticket (`resolvedAt` and `resolvedBy: 'ai' | 'human'` are recorded automatically when a ticket resolves via AI `close_ticket`, admin `PATCH`, or supervisor refund approval).
+- **Headers**: `Authorization: Bearer <token>` (`customer` role only; ticket owner only)
+- **Request**: `{ "score": 5, "comment": "Fast and clear support!" }` (`score` 1..5 required; `comment` max 500 chars)
+- **Validation**: `403` for non-customers or other customers' tickets, `400` if status is not `Resolved`, `409` if already rated.
+- **Response (200 OK)**: `{ "ticket": { ...Ticket... }, "state": { ...DeskState... } }`
+
+### 3.14 GET /api/analytics?range=today|7d|30d [Loop 7]
+Unified analytics endpoint (admin/agent only) computing live and historical KPI metrics from SQLite:
+`totalTickets`, `resolvedCount`, `aiResolutionRate` (resolved by AI with zero human messages), `escalationRate`, `avgFirstResponseAiSeconds`/`Minutes`, `avgFirstResponseHumanSeconds`/`Minutes`, `avgResolutionTimeHours`, `slaMetPct`, `slaBreachedCount`, `csatAverage`, `csatCount`, `csatDistribution`, `ticketsByTopic`, `sentimentDistribution`, `refundsExecuted`, `refundsPending`, `openKnowledgeGapsCount`, and `ticketsPerDay`.
+
 ---
 
 ## 4. Knowledge Base & Policies
@@ -407,6 +425,14 @@ Admin endpoint to re-run full ingestion across all policy PDFs in `data/policies
 - `POST /api/company-policies`: Add company policy.
 - `PUT /api/company-policies/{id}`: Edit company policy.
 - `DELETE /api/company-policies/{id}`: Delete company policy.
+
+### 4.9 Knowledge Gaps Endpoints [Loop 7]
+- `GET /api/kb/gaps` (admin/agent): Returns logged unanswerable questions grouped by semantic similarity (`count DESC, lastSeen DESC`).
+- `POST /api/kb/gaps/{id}/dismiss` (admin/agent): Marks a knowledge gap as `dismissed`. Creating/updating/uploading KB articles automatically re-runs retrieval on open gaps and marks newly answerable ones as `resolved`.
+
+### 4.10 KB Article Versioning & Rollback [Loop 7]
+- `GET /api/kb/{id}/versions` (admin/agent): Returns immutable `kb_article_versions` snapshots (`version`, `title`, `content`, `createdAt`, `createdBy`, `changeNote`).
+- `POST /api/kb/{id}/rollback/{version}` (admin/agent): Restores the article content (and archived PDF file if PDF) to that version and replaces ChromaDB chunks so only the active version is indexed.
 
 ---
 

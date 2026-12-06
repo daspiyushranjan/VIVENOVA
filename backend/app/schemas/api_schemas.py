@@ -39,6 +39,10 @@ class ApproveSuggestedRequest(BaseModel):
 class ApprovalDecisionRequest(BaseModel):
     decision: str  # 'approve' | 'decline'
 
+class SubmitCsatRequest(BaseModel):
+    score: int = Field(..., ge=1, le=5)
+    comment: Optional[str] = Field(None, max_length=500)
+
 class OrderItemInput(BaseModel):
     productId: str
     size: str

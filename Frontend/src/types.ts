@@ -131,6 +131,12 @@ export interface Ticket {
   aiSuggestedConfidence: number | null;
   aiGroundedSources: number;
   pendingApproval: PendingApproval | null;
+  resolvedAt?: string | null;
+  resolvedBy?: 'ai' | 'human' | null;
+  csatScore?: number | null;
+  csatComment?: string | null;
+  csatAt?: string | null;
+  isHistorical?: boolean;
   createdAt: string;
   updatedAt: string;
   messages: TicketMessage[];
@@ -163,7 +169,69 @@ export interface KnowledgeArticle {
   pdfFileName?: string;
   pdfStoredFile?: string;
   pdfSizeBytes?: number;
+  version?: number;
   updatedAt: string;
+}
+
+export interface KnowledgeArticleVersion {
+  id: string;
+  articleId: string;
+  version: number;
+  title: string;
+  category: string;
+  summary: string;
+  content: string;
+  pdfFileName?: string | null;
+  pdfStoredPath?: string | null;
+  pdfSizeBytes?: number | null;
+  createdAt: string;
+  createdBy: string;
+  changeNote?: string | null;
+}
+
+export interface KnowledgeGap {
+  id: string;
+  question: string;
+  normalizedQuestion: string;
+  language: string;
+  ticketId?: string | null;
+  firstSeen: string;
+  lastSeen: string;
+  count: number;
+  status: 'open' | 'resolved' | 'dismissed';
+}
+
+export interface AnalyticsSummary {
+  aiResolutionRateToday: number;
+  resolvedToday: number;
+  totalToday: number;
+  openKnowledgeGapsCount: number;
+}
+
+export interface AnalyticsReport {
+  range: 'today' | '7d' | '30d';
+  totalTickets: number;
+  resolvedCount: number;
+  aiResolvedWithoutHumanCount: number;
+  aiResolutionRate: number;
+  escalationRate: number;
+  avgFirstResponseAiSeconds: number | null;
+  avgFirstResponseAiMinutes: number | null;
+  avgFirstResponseHumanSeconds: number | null;
+  avgFirstResponseHumanMinutes: number | null;
+  avgResolutionTimeHours: number | null;
+  slaMetCount: number;
+  slaBreachedCount: number;
+  slaMetPct: number;
+  csatAverage: number | null;
+  csatCount: number;
+  csatDistribution: Record<string, number>;
+  ticketsByTopic: Array<{ topic: string; count: number }>;
+  sentimentDistribution: Record<string, number>;
+  refundsExecuted: { count: number; totalInr: number };
+  refundsPending: { count: number; totalInr: number };
+  openKnowledgeGapsCount: number;
+  ticketsPerDay: Array<{ date: string; label: string; count: number; resolved: number }>;
 }
 
 export interface CompanyPolicy {
@@ -206,4 +274,5 @@ export interface DeskState {
   companyPolicies: CompanyPolicy[];
   notifications: AdminNotification[];
   policy: AgentPolicyConfig;
+  analyticsSummary?: AnalyticsSummary;
 }

@@ -10,6 +10,8 @@ from app.models.entities import (
     Ticket, Customer, OrderRecord, CompanyPolicy, KnowledgeArticle, AgentPolicyConfig, utc_now
 )
 from app.rag.retriever import retrieve_detailed, format_context
+from app.services.agent.policy_rules import validate_reply_citations
+from app.services.kb_gaps import log_knowledge_gap
 from app.services.llm.factory import get_llm_provider
 from app.services.realtime import manager, safe_broadcast
 from app.services.state_service import serialize_ticket
@@ -95,6 +97,14 @@ def generate_suggestion(
             raw_citations = rag_res.get("citations", [])
             if raw_citations:
                 policy_context_str = format_context(raw_citations)
+            if rag_res.get("answerable") is False:
+                log_knowledge_gap(
+                    question=latest_query,
+                    normalized_question=rag_res.get("normalized_query") or latest_query,
+                    language=rag_res.get("detected_language") or "english",
+                    ticket_id=ticket.id,
+                    db=db,
+                )
         except Exception as re_err:
             logger.warning(f"Copilot RAG retrieval skipped for {ticket.id}: {re_err}")
 
@@ -185,6 +195,10 @@ Draft a concise, helpful 2-4 sentence reply for the human agent to send next, pl
             )
             suggested_text = (chat_text or "").strip()
 
+        if not suggested_text:
+            return None
+
+        suggested_text, _ = validate_reply_citations(suggested_text, citations)
         if not suggested_text:
             return None
 

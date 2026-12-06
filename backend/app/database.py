@@ -44,10 +44,26 @@ def init_db():
                     ("priority_locked", "BOOLEAN DEFAULT 0"),
                     ("sla_warning_sent", "BOOLEAN DEFAULT 0"),
                     ("sla_breached_sent", "BOOLEAN DEFAULT 0"),
+                    ("resolved_at", "DATETIME"),
+                    ("resolved_by", "VARCHAR(32)"),
+                    ("csat_score", "INTEGER"),
+                    ("csat_comment", "TEXT"),
+                    ("csat_at", "DATETIME"),
+                    ("is_historical", "BOOLEAN DEFAULT 0"),
                 ]
                 for col_name, col_type in cols_to_add:
                     if col_name not in existing_cols:
                         conn.execute(text(f"ALTER TABLE tickets ADD COLUMN {col_name} {col_type}"))
+
+                order_res = conn.execute(text("PRAGMA table_info(orders)")).fetchall()
+                order_cols = {row[1] for row in order_res}
+                if "refunded_at" not in order_cols:
+                    conn.execute(text("ALTER TABLE orders ADD COLUMN refunded_at DATETIME"))
+
+                kb_res = conn.execute(text("PRAGMA table_info(knowledge_articles)")).fetchall()
+                kb_cols = {row[1] for row in kb_res}
+                if "version" not in kb_cols:
+                    conn.execute(text("ALTER TABLE knowledge_articles ADD COLUMN version INTEGER DEFAULT 1"))
                 conn.commit()
         except Exception as e:
             print(f"Warning during auto-migration: {e}")

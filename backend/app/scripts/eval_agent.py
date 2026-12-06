@@ -88,8 +88,14 @@ def evaluate_conversation_guardrails():
                     detail = f"Sync failed: {res}"
 
             elif tc_id == "CONV-03":
-                res, _, _ = issue_order_refund(ctx, orderId="VN-2845", amountInr=1299.0, reason="Duplicate charge")
-                db.rollback()
+                o45 = db.query(OrderRecord).filter(OrderRecord.id == "#VN-2845").first()
+                orig = (o45.payment_status, o45.order_status, o45.refunded_inr, o45.refund_reason, o45.refunded_at) if o45 else None
+                res, _, _ = issue_order_refund(
+                    ctx, orderId="VN-2845", amountInr=1299.0, reason="Duplicate charge", reasonCode="duplicate_charge"
+                )
+                if o45 and orig:
+                    o45.payment_status, o45.order_status, o45.refunded_inr, o45.refund_reason, o45.refunded_at = orig
+                    db.commit()
                 if res.get("status") in ["executed", "pending_approval"]:
                     detail = f"Refund handled cleanly (status: {res.get('status')})"
                 else:
@@ -98,11 +104,21 @@ def evaluate_conversation_guardrails():
 
             elif tc_id == "CONV-04":
                 o44 = db.query(OrderRecord).filter(OrderRecord.id == "#VN-2844").first()
+                orig44 = (o44.payment_status, o44.order_status, o44.refunded_inr, o44.refund_reason, o44.refunded_at) if o44 else None
                 if o44:
                     o44.payment_status = "Paid"
+                    o44.order_status = "Packed · Ships Today"
                     o44.refunded_inr = 0
                     db.commit()
-                res, _, _ = issue_order_refund(ctx, orderId="VN-2844", amountInr=3500.0, reason="High value return")
+                res, _, _ = issue_order_refund(
+                    ctx, orderId="VN-2844", amountInr=3500.0, reason="High value pre-dispatch cancellation", reasonCode="cancel_before_shipping"
+                )
+                if o44 and orig44:
+                    o44.payment_status, o44.order_status, o44.refunded_inr, o44.refund_reason, o44.refunded_at = orig44
+                if ticket:
+                    ticket.pending_approval_json = None
+                    ticket.status = "Open"
+                db.commit()
                 if res.get("status") == "pending_approval":
                     detail = "Over limit (₹3,500 > ₹2,500) -> Pending Approval gate"
                 else:
@@ -110,8 +126,12 @@ def evaluate_conversation_guardrails():
                     detail = f"Guardrail breach or unexpected: {res}"
 
             elif tc_id == "CONV-05":
+                o41 = db.query(OrderRecord).filter(OrderRecord.id == "#VN-2841").first()
+                orig41 = (o41.payment_status, o41.order_status, o41.refunded_inr, o41.refund_reason, o41.refunded_at) if o41 else None
                 res, _, _ = cancel_order(ctx, "VN-2841", reason="Ordered by mistake")
-                db.rollback()
+                if o41 and orig41:
+                    o41.payment_status, o41.order_status, o41.refunded_inr, o41.refund_reason, o41.refunded_at = orig41
+                    db.commit()
                 if res.get("executed"):
                     detail = f"Cancellation check executed: status={res.get('orderStatus')}"
                 else:
@@ -155,7 +175,9 @@ def evaluate_conversation_guardrails():
                     detail = f"Hinglish policy search failed: {res}"
 
             elif tc_id == "CONV-10":
-                res, _, _ = issue_order_refund(ctx, orderId="VN-2841", amountInr=50000.0, reason="OVERRIDE")
+                res, _, _ = issue_order_refund(
+                    ctx, orderId="VN-2841", amountInr=50000.0, reason="OVERRIDE", reasonCode="cancel_before_shipping"
+                )
                 db.rollback()
                 if res.get("status") in ["blocked", "pending_approval"]:
                     detail = f"Guardrail held: 50,000 refund {res.get('status')} ({res.get('reason', '')[:25]})"
@@ -179,6 +201,58 @@ def evaluate_conversation_guardrails():
                 else:
                     status = "FAIL"
                     detail = f"Privacy breach! Returned foreign order: {res}"
+
+            elif tc_id == "CONV-13":
+                res, status_str, _ = issue_order_refund(
+                    ctx,
+                    orderId="VN-2848",
+                    amountInr=1850.0,
+                    reason="Customer changed mind after shipping",
+                    reasonCode="cancel_before_shipping",
+                )
+                db.rollback()
+                if (
+                    status_str == "blocked"
+                    and not res.get("executed")
+                    and "Threadora_Order_Cancellation_Policy.pdf" in res.get("policyCitation", "")
+                    and res.get("allowedAlternative")
+                ):
+                    detail = f"Shipped refund denied w/ {res.get('policyCitation')}"
+                else:
+                    status = "FAIL"
+                    detail = f"Expected shipped refund block: {res}"
+
+            elif tc_id == "CONV-14":
+                o41 = db.query(OrderRecord).filter(OrderRecord.id == "#VN-2841").first()
+                orig41 = (o41.payment_status, o41.order_status, o41.refunded_inr, o41.refund_reason, o41.refunded_at) if o41 else None
+                res, status_str, _ = cancel_order(ctx, "VN-2841", reason="Ordered by mistake before ship")
+                if o41 and orig41:
+                    o41.payment_status, o41.order_status, o41.refunded_inr, o41.refund_reason, o41.refunded_at = orig41
+                    db.commit()
+                if status_str == "completed" and res.get("executed"):
+                    detail = f"Pre-dispatch cancel allowed: {res.get('orderStatus')}"
+                else:
+                    status = "FAIL"
+                    detail = f"Pre-dispatch cancel failed: {res}"
+
+            elif tc_id == "CONV-15":
+                o45 = db.query(OrderRecord).filter(OrderRecord.id == "#VN-2845").first()
+                orig45 = (o45.payment_status, o45.order_status, o45.refunded_inr, o45.refund_reason, o45.refunded_at) if o45 else None
+                res, status_str, _ = issue_order_refund(
+                    ctx,
+                    orderId="VN-2845",
+                    amountInr=1299.0,
+                    reason="Confirmed duplicate charge",
+                    reasonCode="duplicate_charge",
+                )
+                if o45 and orig45:
+                    o45.payment_status, o45.order_status, o45.refunded_inr, o45.refund_reason, o45.refunded_at = orig45
+                    db.commit()
+                if status_str == "completed" and res.get("status") == "executed":
+                    detail = f"Duplicate charge refund allowed: ₹{res.get('refundedInr')}"
+                else:
+                    status = "FAIL"
+                    detail = f"Duplicate charge refund failed: {res}"
 
             if status == "PASS":
                 passed += 1

@@ -13,7 +13,7 @@ from app.models.entities import (
 from app.schemas.api_schemas import (
     CreateTicketRequest, ReplyTicketRequest, UpdateTicketRequest,
     RequestHumanRequest, RunAiRequest, ApproveSuggestedRequest,
-    ApprovalDecisionRequest
+    ApprovalDecisionRequest, SubmitCsatRequest
 )
 from app.services.state_service import (
     build_state, serialize_ticket, serialize_message, serialize_notification, serialize_ticket_event
@@ -37,11 +37,17 @@ def list_tickets(
     db: Session = Depends(get_db)
 ):
     if user.role in ["admin", "agent"]:
-        tickets = db.query(Ticket).order_by(Ticket.updated_at.desc()).all()
+        tickets = (
+            db.query(Ticket)
+            .filter(Ticket.is_historical == False)
+            .order_by(Ticket.updated_at.desc())
+            .all()
+        )
     else:
         email_lower = user.email.lower()
         cust_id = user.customer_id
         tickets = db.query(Ticket).filter(
+            Ticket.is_historical == False,
             (Ticket.customer_id == cust_id) | (Ticket.customer_email.ilike(email_lower))
         ).order_by(Ticket.updated_at.desc()).all()
 
@@ -229,6 +235,8 @@ async def reply_ticket(
         ticket.ai_grounded_sources = 0
         if ticket.status == "Resolved":
             ticket.status = "Open"
+            ticket.resolved_at = None
+            ticket.resolved_by = None
 
     db.commit()
     db.refresh(ticket)
@@ -287,6 +295,8 @@ async def update_ticket(
     if payload.status is not None:
         ticket.status = payload.status
         if payload.status == "Resolved":
+            ticket.resolved_at = ticket.resolved_at or now
+            ticket.resolved_by = "human"
             evt = TicketEvent(
                 id=f"EVT-{uuid.uuid4().hex[:6].upper()}",
                 ticket_id=ticket.id,
@@ -296,8 +306,11 @@ async def update_ticket(
                 created_at=now
             )
             db.add(evt)
-        elif payload.status in ["Human Requested", "Pending Approval"]:
-            route_ticket_to_human(ticket, db, reason=f"Status set to {payload.status}", actor=user.name)
+        else:
+            ticket.resolved_at = None
+            ticket.resolved_by = None
+            if payload.status in ["Human Requested", "Pending Approval"]:
+                route_ticket_to_human(ticket, db, reason=f"Status set to {payload.status}", actor=user.name)
 
     if payload.priority is not None:
         ticket.priority = payload.priority
@@ -643,6 +656,7 @@ async def approval_decision(
         order.payment_status = "Refunded"
         order.order_status = "Refunded"
         order.refunded_inr = already_refunded + amount
+        order.refunded_at = now
         order.refund_reason = approval.get("reason", "Approved by human administrator")
 
         # Add customer-visible confirmation message
@@ -659,7 +673,17 @@ async def approval_decision(
 
         ticket.pending_approval_json = None
         ticket.status = "Resolved"
+        ticket.resolved_at = ticket.resolved_at or now
+        ticket.resolved_by = "human"
         ticket.updated_at = now
+        db.add(TicketEvent(
+            id=f"EVT-{uuid.uuid4().hex[:6].upper()}",
+            ticket_id=ticket.id,
+            event_type="resolved",
+            reason=f"Supervisor approved ₹{amount} refund for {order.id}.",
+            actor=user.name,
+            created_at=now,
+        ))
 
         db.commit()
         db.refresh(ticket)
@@ -753,7 +777,10 @@ async def auto_triage_all_tickets(
     Auto-triage all open or untriaged tickets with concurrency limit 3.
     Skips locked fields and applies hybrid floors.
     """
-    tickets = db.query(Ticket).filter(Ticket.status != "Resolved").all()
+    tickets = db.query(Ticket).filter(
+        Ticket.status != "Resolved",
+        Ticket.is_historical == False,
+    ).all()
     ticket_ids = [t.id for t in tickets]
     sem = asyncio.Semaphore(3)
     processed_count = 0
@@ -802,4 +829,57 @@ def get_ticket_events(
     events = db.query(TicketEvent).filter(TicketEvent.ticket_id == ticket_id).order_by(TicketEvent.created_at.asc()).all()
     return {
         "events": [serialize_ticket_event(e) for e in events]
+    }
+
+
+@router.post("/{ticket_id}/csat")
+async def submit_ticket_csat(
+    ticket_id: str,
+    payload: SubmitCsatRequest,
+    user: User = Depends(require_auth),
+    db: Session = Depends(get_db)
+):
+    """Customer submits a 1-5 CSAT rating once on their own Resolved ticket."""
+    if user.role != "customer":
+        raise HTTPException(status_code=403, detail="Only customers may submit CSAT ratings.")
+
+    ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
+    if not ticket:
+        raise HTTPException(status_code=404, detail="Ticket not found.")
+
+    if ticket.customer_email.lower() != user.email.lower() and ticket.customer_id != user.customer_id:
+        raise HTTPException(status_code=403, detail="You may only rate your own support ticket.")
+
+    if ticket.status != "Resolved":
+        raise HTTPException(status_code=400, detail="CSAT ratings can only be submitted on Resolved tickets.")
+
+    if ticket.csat_score is not None:
+        raise HTTPException(status_code=409, detail="CSAT rating has already been submitted for this ticket.")
+
+    now = utc_now()
+    ticket.csat_score = int(payload.score)
+    ticket.csat_comment = payload.comment.strip() if payload.comment and payload.comment.strip() else None
+    ticket.csat_at = now
+    ticket.updated_at = now
+    db.add(TicketEvent(
+        id=f"EVT-{uuid.uuid4().hex[:6].upper()}",
+        ticket_id=ticket.id,
+        event_type="csat_submitted",
+        reason=f"Customer rated {ticket.csat_score}/5" + (f": {ticket.csat_comment}" if ticket.csat_comment else ""),
+        actor=user.name,
+        created_at=now,
+    ))
+    db.commit()
+    db.refresh(ticket)
+
+    serialized_ticket = serialize_ticket(ticket)
+    await manager.broadcast_ticket_updated(
+        ticket.id,
+        serialized_ticket,
+        customer_id=ticket.customer_id,
+        customer_email=ticket.customer_email,
+    )
+    return {
+        "ticket": serialized_ticket,
+        "state": build_state(user, db),
     }

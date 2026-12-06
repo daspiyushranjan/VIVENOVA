@@ -20,6 +20,9 @@ from app.services.agent.locks import get_ticket_lock
 from app.services.agent.declarations import GEMINI_TOOLS
 from app.services.agent.tools import ToolContext, execute_d2c_tool
 from app.services.agent.prompts import build_system_instruction, build_user_context_prompt
+from app.services.agent.policy_rules import validate_reply_citations
+from app.services.kb_gaps import log_knowledge_gap
+from app.rag.retriever import retrieve_detailed
 
 logger = logging.getLogger("deskpilot.agent")
 
@@ -116,6 +119,7 @@ def run_deskpilot_agent(
         chips_this_run: List[Dict[str, str]] = []
         sources_count = 0
         read_tool_cache: Dict[str, Any] = {}
+        called_tool_names: set[str] = set()
 
         max_attempts = 2
         for attempt in range(max_attempts):
@@ -153,6 +157,7 @@ def run_deskpilot_agent(
                         for call in function_calls:
                             step_num += 1
                             call_name = call.name or "unknown_tool"
+                            called_tool_names.add(call_name)
                             call_args = call.args or {}
                             if isinstance(call_args, str):
                                 try:
@@ -235,6 +240,41 @@ def run_deskpilot_agent(
                 "I have verified your account and updated your support ticket details. "
                 "Please let us know if you need anything else or if you would like to speak directly with a human specialist."
             )
+
+        # Citation integrity check: strip fabricated [file, p. N] not retrieved in this turn
+        if not context.escalated_by_tool:
+            final_reply, _stripped_cits = validate_reply_citations(final_reply, context.retrieved_sources)
+            if not final_reply:
+                final_reply = (
+                    "I have reviewed your request. Please let us know if you need additional details or would like to speak with a human specialist."
+                )
+
+        # Fallback gap detection if model replied to an uncovered policy inquiry without calling search_store_policy
+        policy_or_action_tools = {
+            "search_store_policy", "read_policy_pdf", "lookup_order",
+            "sync_pending_payment", "issue_order_refund", "cancel_order",
+            "initiate_exchange_or_return", "process_warranty_claim",
+            "request_human_assistance", "close_ticket",
+        }
+        if not context.escalated_by_tool and not (called_tool_names & policy_or_action_tools):
+            try:
+                cust_msgs = [m.body for m in (ticket.messages or []) if m.role == "customer"]
+                latest_q = (cust_msgs[-1] if cust_msgs else ticket.subject or "").strip()
+                if len(latest_q) >= 12 and ("?" in latest_q or any(
+                    kw in latest_q.lower()
+                    for kw in ("do you", "does ", "what ", "how ", "can i", "policy", "kya ", "kaise", "offer", "accept")
+                )):
+                    gap_res = retrieve_detailed(latest_q, k=4)
+                    if gap_res.get("answerable") is False:
+                        log_knowledge_gap(
+                            question=latest_q,
+                            normalized_question=gap_res.get("normalized_query") or latest_q,
+                            language=gap_res.get("detected_language") or "english",
+                            ticket_id=ticket.id,
+                            db=db,
+                        )
+            except Exception as ge:
+                logger.debug(f"Fallback gap check ignored error: {ge}")
 
         now = utc_now()
         ticket.updated_at = now

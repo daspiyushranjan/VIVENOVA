@@ -7,6 +7,7 @@ from app.models.entities import (
     AgentTrace, KnowledgeArticle, CompanyPolicy,
     AdminNotification, AgentPolicyConfig, TicketEvent
 )
+from app.services.analytics import compute_analytics
 
 def _iso_utc(dt: datetime | None) -> str:
     if not dt:
@@ -177,6 +178,12 @@ def serialize_ticket(t: Ticket) -> Dict[str, Any]:
         "aiSuggestedConfidence": t.ai_suggested_confidence,
         "aiGroundedSources": t.ai_grounded_sources,
         "pendingApproval": pending_approval,
+        "resolvedAt": _iso_utc(t.resolved_at) if getattr(t, "resolved_at", None) else None,
+        "resolvedBy": getattr(t, "resolved_by", None),
+        "csatScore": getattr(t, "csat_score", None),
+        "csatComment": getattr(t, "csat_comment", None),
+        "csatAt": _iso_utc(t.csat_at) if getattr(t, "csat_at", None) else None,
+        "isHistorical": bool(getattr(t, "is_historical", False)),
         "createdAt": _iso_utc(t.created_at),
         "updatedAt": _iso_utc(t.updated_at),
         "messages": messages,
@@ -204,6 +211,7 @@ def serialize_knowledge_article(k: KnowledgeArticle) -> Dict[str, Any]:
         "pdfFileName": k.pdf_file_name,
         "pdfStoredFile": k.pdf_stored_path,
         "pdfSizeBytes": k.pdf_size_bytes,
+        "version": int(getattr(k, "version", 1) or 1),
         "updatedAt": _iso_utc(k.updated_at)
     }
 
@@ -273,12 +281,26 @@ def build_state(user: User | None, db: Session) -> Dict[str, Any]:
         }
 
     is_privileged = user.role in ["admin", "agent"]
-    
+    analytics_summary = None
+
     if is_privileged:
         customers = [serialize_customer(c) for c in db.query(Customer).all()]
         orders = [serialize_order(o) for o in db.query(OrderRecord).order_by(OrderRecord.placed_at.desc()).all()]
-        tickets = [serialize_ticket(t) for t in db.query(Ticket).order_by(Ticket.updated_at.desc()).all()]
+        tickets = [
+            serialize_ticket(t)
+            for t in db.query(Ticket)
+            .filter(Ticket.is_historical == False)
+            .order_by(Ticket.updated_at.desc())
+            .all()
+        ]
         notifications = [serialize_notification(n) for n in db.query(AdminNotification).order_by(AdminNotification.created_at.desc()).all()]
+        today_stats = compute_analytics(db, range_key="today")
+        analytics_summary = {
+            "aiResolutionRateToday": today_stats["aiResolutionRate"],
+            "resolvedToday": today_stats["resolvedCount"],
+            "totalToday": today_stats["totalTickets"],
+            "openKnowledgeGapsCount": today_stats["openKnowledgeGapsCount"],
+        }
     else:
         # Customer scope: by customer_id or email
         email_lower = user.email.lower()
@@ -295,12 +317,13 @@ def build_state(user: User | None, db: Session) -> Dict[str, Any]:
         orders = [serialize_order(o) for o in order_query.all()]
         
         ticket_query = db.query(Ticket).filter(
+            Ticket.is_historical == False,
             (Ticket.customer_id == cust_id) | (Ticket.customer_email.ilike(email_lower))
         ).order_by(Ticket.updated_at.desc())
         tickets = [serialize_ticket(t) for t in ticket_query.all()]
         notifications = []
 
-    return {
+    res = {
         "products": products,
         "customers": customers,
         "orders": orders,
@@ -310,3 +333,6 @@ def build_state(user: User | None, db: Session) -> Dict[str, Any]:
         "notifications": notifications,
         "policy": policy_config
     }
+    if analytics_summary is not None:
+        res["analyticsSummary"] = analytics_summary
+    return res
